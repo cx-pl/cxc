@@ -47,6 +47,7 @@ public class PropertyAccessorDeclaration : DeclarationBase
         {
             SourceSpan = SourceSpan,
         };
+        function.SetAssociatedProperty(ParentPropertyDeclaration);
         foreach (var parameter in Parameters)
         {
             function.AddParameter(parameter);

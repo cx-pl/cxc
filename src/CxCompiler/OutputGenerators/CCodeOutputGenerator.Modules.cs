@@ -67,10 +67,17 @@ public static partial class CCodeOutputGenerator
         }
         if (references.Length != 0)
         {
+            writer.WriteLine("#if defined(_MSC_VER) && defined(CX_DYNAMIC_MODULE)");
+            writer.WriteLine("#pragma warning(push)");
+            writer.WriteLine("#pragma warning(disable:4232) /* module providers are called, not identity-compared */");
+            writer.WriteLine("#endif");
             writer.WriteLine($"static const cx_module_info_provider {token}___module_references[] = {{");
             foreach (var reference in references)
                 writer.WriteLine($"    __cx_module_info_{GetModuleToken(reference)},");
             writer.WriteLine("};");
+            writer.WriteLine("#if defined(_MSC_VER) && defined(CX_DYNAMIC_MODULE)");
+            writer.WriteLine("#pragma warning(pop)");
+            writer.WriteLine("#endif");
         }
         writer.WriteLine($"{GetModuleDataApiName(project.Name)} const struct cx_module_info {token}___module_info = {{");
         writer.WriteLine($"    .formatVersion = {CurrentModuleMetadataFormatVersion}u,");

@@ -57,6 +57,7 @@ public class FunctionDeclaration : DeclarationBase
 
     public int? VirtualSlotIndex { get; private set; }
     public FunctionDeclaration? VirtualContract { get; private set; }
+    public PropertyDeclaration? AssociatedProperty { get; private set; }
 
     public FunctionDeclaration(
         string name, QualifiedIdentifier @namespace, TypeBase returnType,
@@ -166,6 +167,9 @@ public class FunctionDeclaration : DeclarationBase
         VirtualSlotIndex = slotIndex;
         VirtualContract = contract;
     }
+
+    public void SetAssociatedProperty(PropertyDeclaration property) =>
+        AssociatedProperty = property;
 }
 
 public sealed record FunctionGenericTypeArgument(TypeBase Type, string? SimpleIdentifier);

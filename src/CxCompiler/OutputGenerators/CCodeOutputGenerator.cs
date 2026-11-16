@@ -165,11 +165,16 @@ public static partial class CCodeOutputGenerator
         writer.WriteLine("#if defined(_MSC_VER)");
         writer.WriteLine("#pragma warning(disable:4100 4101) /* unused generated parameters and temporaries */");
         writer.WriteLine("#elif defined(__GNUC__) || defined(__clang__)");
+        writer.WriteLine("#if defined(__clang__)");
+        writer.WriteLine("#pragma clang diagnostic ignored \"-Wparentheses-equality\"");
+        writer.WriteLine("#endif");
         writer.WriteLine("#pragma GCC diagnostic ignored \"-Wunused-parameter\"");
         writer.WriteLine("#pragma GCC diagnostic ignored \"-Wunused-variable\"");
         writer.WriteLine("#pragma GCC diagnostic ignored \"-Wunused-function\"");
         writer.WriteLine("#pragma GCC diagnostic ignored \"-Wunused-value\"");
+        writer.WriteLine("#if !defined(__clang__)");
         writer.WriteLine("#pragma GCC diagnostic ignored \"-Wclobbered\"");
+        writer.WriteLine("#endif");
         writer.WriteLine("#pragma GCC diagnostic ignored \"-Wmissing-braces\"");
         writer.WriteLine("#endif");
         writer.WriteLine("#include <stdlib.h>");
@@ -1442,11 +1447,16 @@ public static partial class CCodeOutputGenerator
         writer.WriteLine("#if defined(_MSC_VER)");
         writer.WriteLine("#pragma warning(disable:4100 4101) /* unused generated parameters and temporaries */");
         writer.WriteLine("#elif defined(__GNUC__) || defined(__clang__)");
+        writer.WriteLine("#if defined(__clang__)");
+        writer.WriteLine("#pragma clang diagnostic ignored \"-Wparentheses-equality\"");
+        writer.WriteLine("#endif");
         writer.WriteLine("#pragma GCC diagnostic ignored \"-Wunused-parameter\"");
         writer.WriteLine("#pragma GCC diagnostic ignored \"-Wunused-variable\"");
         writer.WriteLine("#pragma GCC diagnostic ignored \"-Wunused-function\"");
         writer.WriteLine("#pragma GCC diagnostic ignored \"-Wunused-value\"");
+        writer.WriteLine("#if !defined(__clang__)");
         writer.WriteLine("#pragma GCC diagnostic ignored \"-Wclobbered\"");
+        writer.WriteLine("#endif");
         writer.WriteLine("#pragma GCC diagnostic ignored \"-Wmissing-braces\"");
         writer.WriteLine("#endif");
         writer.WriteLine("#include <stdlib.h>");
@@ -6338,7 +6348,7 @@ public static partial class CCodeOutputGenerator
                 writer.WriteLine(slot.Implementation is null
                     || slot.Implementation.GenericTypeNames.Length > 0
                     ? "{ .function = (cx_vtable_function)0 },"
-                    : $"CX_VTABLE_ENTRY({ToCFunctionName(slot.Implementation, moduleName)})");
+                    : $"CX_VTABLE_ENTRY({ToCVirtualFunctionName(slot.Implementation, moduleName)})");
             }
             writer.WriteLine("CX_END_VTABLE_DEF;");
             WriteVTableWarningPop(writer);
@@ -6684,7 +6694,7 @@ public static partial class CCodeOutputGenerator
             }
             else
             {
-                writer.WriteLine($"CX_VTABLE_ENTRY({ToCFunctionName(slot.Implementation, moduleName)})");
+                writer.WriteLine($"CX_VTABLE_ENTRY({ToCVirtualFunctionName(slot.Implementation, moduleName)})");
             }
         }
 
@@ -9420,6 +9430,19 @@ public static partial class CCodeOutputGenerator
             : functionDeclaration.FullName;
         var declaringModule = functionDeclaration.ParentClassDeclaration?.ProjectName ?? moduleName;
         return new QualifiedIdentifier(declaringModule, name).ToCIdentifier();
+    }
+
+    private static string ToCVirtualFunctionName(
+        FunctionDeclaration functionDeclaration,
+        string moduleName)
+    {
+        if (functionDeclaration.AssociatedProperty is not { } property)
+        {
+            return ToCFunctionName(functionDeclaration, moduleName);
+        }
+        var accessor = property.PropertyAccessorDeclarations.Single(item =>
+            ReferenceEquals(item.BodyFunction, functionDeclaration));
+        return ToCPropertyAccessorName(accessor, moduleName);
     }
 
     private static string ToCIdentifier(this PropertyAccessorDeclaration propertyAccessorDeclaration, string moduleName)

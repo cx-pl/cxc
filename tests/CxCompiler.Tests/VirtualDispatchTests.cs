@@ -85,6 +85,46 @@ public sealed class VirtualDispatchTests
     }
 
     [Fact]
+    public void VirtualPropertyAccessorsReceiveSlotsAndDispatchThroughBaseTypes()
+    {
+        var project = CreateProject("""
+            public class Parent {
+                public virtual int First { get { return 1; } }
+                public virtual int Second { get { return 2; } }
+                public constructor() {}
+            }
+            public class Child : Parent {
+                public override int First { get { return 3; } }
+                public override int Second { get { return 4; } }
+                public constructor() {}
+            }
+            public static class Program {
+                public static int Read(Parent value) { return value.First + value.Second; }
+            }
+            """);
+        new SemanticBinder().Bind(project);
+
+        var types = project.CompilationContexts.Single().DeclarationScope.Declarations
+            .OfType<ClassDeclaration>()
+            .ToDictionary(type => type.Name);
+        var parentSlots = types["Parent"].VirtualMethodSlots
+            .Where(slot => slot.Contract.AssociatedProperty is not null)
+            .ToArray();
+        Assert.Equal(["First", "Second"], parentSlots
+            .Select(slot => slot.Contract.AssociatedProperty!.Name));
+        Assert.Equal(2, parentSlots.Select(slot => slot.Index).Distinct().Count());
+        Assert.All(parentSlots, slot => Assert.Equal("Child",
+            types["Child"].VirtualMethodSlots.Single(childSlot =>
+                    childSlot.Index == slot.Index)
+                .Implementation!.ParentClassDeclaration!.Name));
+
+        var (_, source) = GenerateOutput(project);
+        Assert.Contains("CX_VTABLE_ENTRY(unnamed_Parent_First___get)", source);
+        Assert.Contains("CX_VTABLE_ENTRY(unnamed_Child_First___get)", source);
+        Assert.Contains("CX_GET_VTABLE(", source);
+    }
+
+    [Fact]
     public void AllowsImplicitImplementationOfAbstractFunction()
     {
         var project = CreateProject("""

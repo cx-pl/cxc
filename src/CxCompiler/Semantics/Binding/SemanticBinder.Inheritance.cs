@@ -368,10 +368,17 @@ public sealed partial class SemanticBinder
                     slot.Implementation))
                 .ToList() ?? [];
 
-            foreach (var function in type.MemberDeclarations.Declarations
+            var functions = type.MemberDeclarations.Declarations
                 .OfType<FunctionDeclaration>()
                 .Where(function => function is not ConstructorDeclaration &&
-                    !function.IsGenericSpecialization))
+                    !function.IsGenericSpecialization);
+            var propertyAccessors = type.MemberDeclarations.Declarations
+                .OfType<PropertyDeclaration>()
+                .Where(property => !property.IsStatic)
+                .SelectMany(property => property.PropertyAccessorDeclarations)
+                .Select(accessor => accessor.BodyFunction)
+                .OfType<FunctionDeclaration>();
+            foreach (var function in functions.Concat(propertyAccessors))
             {
                 var isAbstract = function.MemberModifiers.Contains(MemberModifier.Abstract);
                 var isVirtual = function.MemberModifiers.Contains(MemberModifier.Virtual);
@@ -816,6 +823,7 @@ public sealed partial class SemanticBinder
         FunctionDeclaration implementation)
     {
         if (contract.Name != implementation.Name ||
+            contract.AssociatedProperty?.Name != implementation.AssociatedProperty?.Name ||
             contract.Const != implementation.Const ||
             contract.GenericTypeNames.Length != implementation.GenericTypeNames.Length ||
             contract.Parameters.Count != implementation.Parameters.Count)

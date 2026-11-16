@@ -441,6 +441,9 @@ public sealed class CCodeOutputGeneratorTests
 
         Assert.Contains("cx_gc_copy_value((cx_ptr)(destination), (cx_ptr)(source)", generatedSource);
         Assert.Contains("&cxcore_System_Pair___typeinfo", generatedSource);
+        Assert.Contains(
+            "#pragma clang diagnostic ignored \"-Wparentheses-equality\"",
+            generatedSource);
     }
 
     [Fact]
@@ -1754,9 +1757,18 @@ public sealed class CCodeOutputGeneratorTests
                 "set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY \"${CMAKE_CURRENT_BINARY_DIR}\")",
                 cmake);
             Assert.Contains("CX_RUNTIME_ABI_VERSION != 1", source);
+            Assert.Contains(
+                "#pragma clang diagnostic ignored \"-Wparentheses-equality\"",
+                source);
+            Assert.Contains(
+                "#if !defined(__clang__)",
+                source);
+            Assert.Contains("#pragma GCC diagnostic ignored \"-Wclobbered\"", source);
+            Assert.Contains(
+                "#pragma GCC diagnostic ignored \"-Wmissing-braces\"",
+                source);
             Assert.Contains("#pragma GCC diagnostic ignored \"-Wunused-parameter\"", source);
             Assert.Contains("#pragma GCC diagnostic ignored \"-Wunused-value\"", source);
-            Assert.Contains("#pragma GCC diagnostic ignored \"-Wmissing-braces\"", source);
             Assert.DoesNotContain(
                 "__declspec(dllimport) __declspec(noreturn) void __cdecl abort(void);",
                 source);

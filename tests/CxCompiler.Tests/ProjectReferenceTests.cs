@@ -12,6 +12,66 @@ namespace CxCompiler.Tests;
 public sealed class ProjectReferenceTests
 {
     [Fact]
+    public void DynamicModuleReferenceProvidersScopeMsvcAddressWarning()
+    {
+        var root = Path.Combine(Path.GetTempPath(),
+            $"cxc-module-provider-warning-{Guid.NewGuid():N}");
+        var library = Path.Combine(root, "library");
+        var app = Path.Combine(root, "app");
+        Directory.CreateDirectory(library);
+        Directory.CreateDirectory(app);
+        try
+        {
+            File.WriteAllText(Path.Combine(library, "library.cxproj"), """
+                name: library
+                type: Library
+                """);
+            File.WriteAllText(Path.Combine(library, "api.cx"), """
+                namespace Lib;
+                public class Marker {}
+                """);
+            File.WriteAllText(Path.Combine(app, "app.cxproj"), """
+                name: app
+                type: Executable
+                project_references:
+                - ../library/library.cxproj
+                """);
+            File.WriteAllText(Path.Combine(app, "main.cx"), """
+                import Lib;
+                public int Run() {
+                    Marker value = new Marker();
+                    return 0;
+                }
+                """);
+
+            new Compiler().Compile([Path.Combine(app, "app.cxproj")]);
+
+            var source = File.ReadAllText(Path.Combine(app, ".obj", "app.c"));
+            var providers = source.IndexOf("APP___module_references[]",
+                StringComparison.Ordinal);
+            var guard = source.LastIndexOf(
+                "#if defined(_MSC_VER) && defined(CX_DYNAMIC_MODULE)",
+                providers, StringComparison.Ordinal);
+            var warning = source.IndexOf("#pragma warning(disable:4232)",
+                guard, StringComparison.Ordinal);
+            var end = source.IndexOf("};", providers, StringComparison.Ordinal);
+            var restore = source.IndexOf("#pragma warning(pop)", end,
+                StringComparison.Ordinal);
+
+            Assert.True(providers >= 0);
+            Assert.True(guard >= 0 && guard < providers);
+            Assert.True(warning > guard && warning < providers);
+            Assert.True(end > providers && restore > end);
+            Assert.Contains("module providers are called, not identity-compared",
+                source, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void ReferencedGenericBodyClosesInternalHelperLayoutInConsumer()
     {
         var library = CxProject.CreateDefaultApplicationProject("collections");

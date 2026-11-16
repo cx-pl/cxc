@@ -11526,6 +11526,35 @@ public static partial class CCodeOutputGenerator
             return $"({interfaceReceiverTemporaryName} = {receiverExpression!}, {call})";
         }
 
+        if (receiver is not null && receiverBaseDepth == 0 &&
+            accessor.Declaration?.BodyFunction is
+                { VirtualSlotIndex: { } classSlot, VirtualContract: { } contract } &&
+            contract.ParentClassDeclaration is { GenericTypeNames.Length: 0 } contractOwner)
+        {
+            var receiverType = ToCReceiverType(
+                contractOwner, contractOwner.ProjectName ?? moduleName, contract.Const);
+            var receiverArgument = $"({receiverType})" +
+                $"({ToCBaseReceiver(receiverExpression!, IsCPointerReceiver(receiver), receiverBaseDepth)})";
+            var parameterTypes = new[]
+            {
+                ToCReceiverType(contractOwner,
+                    contractOwner.ProjectName ?? moduleName, contract.Const),
+            }.Concat(contract.Parameters.Select(parameter =>
+                parameter.ParameterType.ToCIdentifier(false)));
+            var callArguments = new[] { receiverArgument }
+                .Concat(indexExpressionOverrides ?? indexArguments.Select(argument =>
+                    ToCExpression(argument, functionDeclaration, moduleName)))
+                .Concat(value is null ? [] : [value]);
+            var returnType = value is null
+                ? contract.ReturnType.ToCReturnType(false)
+                : BuiltInSystemTypes.Void.ToCReturnType(false);
+            var functionPointer =
+                $"({returnType} (*)({string.Join(", ", parameterTypes)}))";
+            return $"({functionPointer}((union cx_vtable_entry*)" +
+                $"CX_GET_VTABLE({receiverArgument}))[{classSlot}].function)" +
+                $"({string.Join(", ", callArguments)})";
+        }
+
         if (value is null && receiver is not null && IsCStorageLocation(receiver) &&
             receiver.InferredType is NamedType
             {
