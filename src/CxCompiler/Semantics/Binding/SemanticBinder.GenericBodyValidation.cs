@@ -88,6 +88,21 @@ public sealed partial class SemanticBinder
             return;
         }
         else if (!function.MemberModifiers.Contains(MemberModifier.Extern) &&
+            IsGenericTypeMetadataForwardReturnBody(function))
+        {
+            return;
+        }
+        else if (!function.MemberModifiers.Contains(MemberModifier.Extern) &&
+            IsGenericTypeMetadataCastReturnBody(function))
+        {
+            return;
+        }
+        else if (!function.MemberModifiers.Contains(MemberModifier.Extern) &&
+            IsGenericClosedMethodForwardReturnBody(function))
+        {
+            return;
+        }
+        else if (!function.MemberModifiers.Contains(MemberModifier.Extern) &&
             IsGenericConstructedReceiverForwardCallReturnBody(function))
         {
             return;
@@ -915,6 +930,26 @@ public sealed partial class SemanticBinder
                 function, argument.Identifier.ToString()) == returnType.Name);
     }
 
+    internal static bool IsGenericClosedMethodForwardReturnBody(
+        FunctionDeclaration function)
+    {
+        if (function.GenericTypeNames.Length == 0 ||
+            function.Body is not [ReturnStatement
+                { Expression: InvocationExpression invocation }] ||
+            invocation.ExplicitTypeArguments.Count == 0 ||
+            invocation.Arguments.Count != function.Parameters.Count ||
+            !invocation.Arguments.Zip(function.Parameters).All(pair =>
+                pair.First is IdentifierExpression identifier &&
+                identifier.Identifier.ToString() == pair.Second.Name))
+        {
+            return false;
+        }
+
+        return invocation.ExplicitTypeArguments.All(argument =>
+            GetGenericTypeParameterName(argument) is { } name &&
+            function.GenericTypeNames.Contains(name, StringComparer.Ordinal));
+    }
+
     internal static bool IsGenericConstructedReceiverForwardCallReturnBody(
         FunctionDeclaration function)
     {
@@ -939,6 +974,63 @@ public sealed partial class SemanticBinder
 
         return true;
     }
+
+    internal static bool IsGenericTypeMetadataForwardReturnBody(
+        FunctionDeclaration function)
+    {
+        if (function.GenericTypeNames.Length == 0 ||
+            function.Body is not [ReturnStatement
+                { Expression: InvocationExpression invocation }] ||
+            ContainsFunctionTypeParameter(function.ReturnType, function.GenericTypeNames) ||
+            invocation.Arguments.Count == 0)
+        {
+            return false;
+        }
+        var queriedTypeArguments = invocation.Arguments
+            .OfType<TypeOfExpression>()
+            .Select(expression => GetGenericTypeParameterName(expression.Type))
+            .ToArray();
+        if (queriedTypeArguments.Length != 1 || queriedTypeArguments[0] is not { } queriedName ||
+            !function.GenericTypeNames.Contains(queriedName, StringComparer.Ordinal))
+        {
+            return false;
+        }
+        return invocation.Arguments.All(argument =>
+            argument is TypeOfExpression typeOf &&
+                GetGenericTypeParameterName(typeOf.Type) == queriedName ||
+            argument is IdentifierExpression identifier &&
+                function.Parameters.Any(parameter =>
+                    parameter.Name == identifier.Identifier.ToString()) ||
+            argument is LiteralExpression || argument is ThisExpression);
+    }
+
+    internal static bool IsGenericTypeMetadataCastReturnBody(
+        FunctionDeclaration function)
+    {
+        if (function.GenericTypeNames.Length == 0 ||
+            function.Body is not [ReturnStatement
+                { Expression: CastExpression
+                    { TargetType: var castType,
+                      Operand: InvocationExpression invocation } }] ||
+            invocation.Arguments is not [TypeOfExpression typeOf])
+        {
+            return false;
+        }
+        var returnTypeParameter = GetGenericTypeParameterName(function.ReturnType);
+        var castTypeParameter = GetGenericTypeParameterName(castType);
+        var queriedTypeParameter = GetGenericTypeParameterName(typeOf.Type);
+        return returnTypeParameter is not null &&
+            function.GenericTypeNames.Contains(returnTypeParameter, StringComparer.Ordinal) &&
+            castTypeParameter == returnTypeParameter &&
+            queriedTypeParameter == returnTypeParameter;
+    }
+
+    private static string? GetGenericTypeParameterName(TypeBase type) => type switch
+    {
+        GenericType generic => generic.Name,
+        NamedType { TypeArguments.Count: 0 } named => named.Name,
+        _ => null,
+    };
 
     private static InvocationExpression? GetGenericForwardCallInvocation(
         FunctionDeclaration function)

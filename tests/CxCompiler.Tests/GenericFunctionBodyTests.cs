@@ -12,6 +12,46 @@ namespace CxCompiler.Tests;
 public sealed class GenericFunctionBodyTests
 {
     [Fact]
+    public void GenericFactoriesMayForwardTypeMetadataAndCastFactoryResults()
+    {
+        var project = CxProject.CreateDefaultApplicationProject(
+            "generic_type_metadata_factory");
+        project.AddCompilationContext(CompilerTestHelper.Parse("""
+            import System.Reflection;
+            public final class GenericFactory {
+                public static object Create(TypeInfo type) { return new object(); }
+                public static object CreateFor<T>() {
+                    return GenericFactory.Create(typeof(T));
+                }
+                public static T CastFor<T>() {
+                    return (T)GenericFactory.Create(typeof(T));
+                }
+            }
+            public string Run() { return GenericFactory.CastFor<string>(); }
+            """));
+
+        new SemanticBinder().Bind(project);
+
+        var directory = Path.Combine(Path.GetTempPath(),
+            $"cxc-generic-type-metadata-{Guid.NewGuid():N}");
+        try
+        {
+            Directory.CreateDirectory(directory);
+            CCodeOutputGenerator.GenerateOutput(
+                project, Path.Combine(directory, "input.cx"));
+            var source = File.ReadAllText(
+                Path.Combine(directory, "generic_type_metadata_factory.c"));
+            Assert.Contains("CreateFor", source);
+            Assert.Contains("CastFor", source);
+            Assert.DoesNotContain("_unknowntype_", source);
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public void EmitsForwardCallThroughConstructedGenericReceiver()
     {
         var project = CxProject.CreateDefaultApplicationProject(
@@ -593,7 +633,7 @@ public sealed class GenericFunctionBodyTests
             CCodeOutputGenerator.GenerateOutput(project, Path.Combine(directory, "input.cx"));
             var source = File.ReadAllText(Path.Combine(directory, "generic_array_first.c"));
             Assert.Contains("return (*", source);
-            Assert.Contains("cx_array_at_checked(values", source);
+            Assert.Contains("cx_array_at_checked(((struct cxcore_System_Collections_Array*)(values))", source);
             Assert.Contains("sizeof(cx_int)", source);
             Assert.Contains("sizeof(cx_long)", source);
             Assert.DoesNotContain("_unknowntype_", source);
@@ -786,7 +826,7 @@ public sealed class GenericFunctionBodyTests
             CCodeOutputGenerator.GenerateOutput(project, Path.Combine(directory, "input.cx"));
             var source = File.ReadAllText(Path.Combine(directory, "generic_jagged_array_first.c"));
             Assert.Contains("cx_array_new((cx_uint)(3)", source);
-            Assert.Contains("cx_array_at_checked(values", source);
+            Assert.Contains("cx_array_at_checked(((struct cxcore_System_Collections_Array*)(values))", source);
             Assert.True(source.Split("cx_array_at_checked(").Length - 1 >= 8);
             Assert.Contains("sizeof(cx_int)", source);
             Assert.DoesNotContain("_unknowntype_", source);
@@ -875,7 +915,7 @@ public sealed class GenericFunctionBodyTests
                 directory, "generic_array_length_predicates.c"));
             Assert.Contains("&&", source);
             Assert.Contains("?", source);
-            Assert.Contains("cx_array_at_checked(values", source);
+            Assert.Contains("cx_array_at_checked(((struct cxcore_System_Collections_Array*)(values))", source);
             Assert.DoesNotContain("_unknowntype_", source);
         }
         finally
@@ -1121,7 +1161,7 @@ public sealed class GenericFunctionBodyTests
             Directory.CreateDirectory(directory);
             CCodeOutputGenerator.GenerateOutput(project, Path.Combine(directory, "input.cx"));
             var source = File.ReadAllText(Path.Combine(directory, "generic_array_set.c"));
-            Assert.Contains("cx_array_at_checked(values, (cx_uint)(index), (cx_uint)sizeof(cx_int), __FILE__, __LINE__)) = value;", source);
+            Assert.Contains("cx_array_at_checked(((struct cxcore_System_Collections_Array*)(values)), (cx_uint)(index), (cx_uint)sizeof(cx_int), __FILE__, __LINE__)) = value;", source);
             Assert.DoesNotContain("_unknowntype_", source);
         }
         finally
@@ -1156,8 +1196,8 @@ public sealed class GenericFunctionBodyTests
             Directory.CreateDirectory(directory);
             CCodeOutputGenerator.GenerateOutput(project, Path.Combine(directory, "input.cx"));
             var source = File.ReadAllText(Path.Combine(directory, "generic_array_element_copy.c"));
-            Assert.Contains("cx_array_at_checked(target, (cx_uint)(targetIndex)", source);
-            Assert.Contains("cx_array_at_checked(source, (cx_uint)(sourceIndex)", source);
+            Assert.Contains("cx_array_at_checked(((struct cxcore_System_Collections_Array*)(target)), (cx_uint)(targetIndex)", source);
+            Assert.Contains("cx_array_at_checked(((struct cxcore_System_Collections_Array*)(source)), (cx_uint)(sourceIndex)", source);
             Assert.DoesNotContain("_unknowntype_", source);
         }
         finally
@@ -1818,7 +1858,7 @@ public sealed class GenericFunctionBodyTests
             Assert.Contains("for (cx_uint i = 0u;", source);
             Assert.Contains("sizeof(cx_int)", source);
             Assert.Contains("sizeof(cx_long)", source);
-            Assert.Contains("cx_array_at_checked(source", source);
+            Assert.Contains("cx_array_at_checked(((struct cxcore_System_Collections_Array*)(source))", source);
             Assert.DoesNotContain("_unknowntype_", source);
         }
         finally

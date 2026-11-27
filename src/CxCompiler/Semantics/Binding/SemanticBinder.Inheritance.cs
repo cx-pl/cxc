@@ -594,7 +594,7 @@ public sealed partial class SemanticBinder
                 {
                     throw new CompilationErrorException(
                         $"Function '{implementation.FullName}' must return " +
-                        $"'{GetTypeName(contractReturnType)}' to implement " +
+                        $"'{GetTypeDisplayName(contractReturnType)}' to implement " +
                         $"'{contract.FullName}'.");
                 }
                 if (implementation is not null &&

@@ -64,10 +64,24 @@ public static partial class CCodeOutputGenerator
                 $"typedef {GetFunctionTypeCIdentifier(delegateDeclaration.Signature)} " +
                 $"{delegateName};");
         }
-        foreach (var functionType in functionTypes.Where(functionType =>
-            functionType is not NativeFunctionType &&
-            !ContainsOpenGenericParameter(functionType) &&
-            !IsRuntimeProvidedFunctionType(functionType)))
+        if (functionTypes.Length > 0)
+        {
+            writer.WriteLine();
+        }
+    }
+
+    private static void WriteFunctionTypeHelperDeclarations(
+        IndentingWriter writer,
+        IEnumerable<DeclarationBase> declarations,
+        IEnumerable<(NamedType Type, ClassDeclaration Declaration)> genericTypeInstances)
+    {
+        var functionTypes = EnumerateFunctionTypesFromDeclarations(declarations)
+            .Concat(EnumerateFunctionTypesFromClosedGenericInstances(genericTypeInstances))
+            .Where(functionType => functionType is not NativeFunctionType &&
+                !ContainsOpenGenericParameter(functionType) &&
+                !IsRuntimeProvidedFunctionType(functionType))
+            .DistinctBy(GetFunctionTypeCIdentifier);
+        foreach (var functionType in functionTypes)
         {
             var parameters = new[]
                     { $"{GetFunctionTypeCIdentifier(functionType)} value" }
@@ -77,10 +91,7 @@ public static partial class CCodeOutputGenerator
                 $"{GetFunctionTypeHelperName(functionType, "invoke")}(" +
                 $"{string.Join(", ", parameters)});");
         }
-        if (functionTypes.Length > 0)
-        {
-            writer.WriteLine();
-        }
+        writer.WriteLine();
     }
 
     private static IEnumerable<FunctionType> EnumerateFunctionTypesFromDeclarations(
@@ -1044,7 +1055,7 @@ public static partial class CCodeOutputGenerator
             {
                 parameters = GetGenericFunctionParameters(instance, implementationDeclaration);
             }
-            writer.WriteLine($"{instance.ReturnType.ToCIdentifier(false)} " +
+            writer.WriteLine($"{instance.ReturnType.ToCReturnType(false)} " +
                 $"{instance.SpecializationName}({string.Join(", ", parameters)})");
             writer.WriteLine("{");
             writer.IncreaseIndent();
@@ -3347,6 +3358,26 @@ public static partial class CCodeOutputGenerator
                 }
             }
             else if (declaration.GenericTypeNames.Length > 0 &&
+                (SemanticBinder.IsGenericTypeMetadataForwardReturnBody(declaration) ||
+                 SemanticBinder.IsGenericTypeMetadataCastReturnBody(declaration)))
+            {
+                var restoreTypes = ApplyClosedGenericFunctionTypes(instance, declaration);
+                try
+                {
+                    var context = new StatementWriteContext(declaration);
+                    context.WriteDeclarations(writer);
+                    foreach (var statement in declaration.Body ?? [])
+                    {
+                        WriteStatement(writer, statement, declaration, moduleName, context);
+                    }
+                    context.WriteEpilogue(writer);
+                }
+                finally
+                {
+                    restoreTypes();
+                }
+            }
+            else if (declaration.GenericTypeNames.Length > 0 &&
                 IsGenericConstructedReturnBody(declaration))
             {
                 var restoreTypes = ApplyClosedGenericFunctionTypes(instance, declaration);
@@ -3422,6 +3453,24 @@ public static partial class CCodeOutputGenerator
                 }
             }
             else if (SemanticBinder.IsGenericGuardedSafeCastLocalReturnBody(declaration))
+            {
+                var restoreTypes = ApplyClosedGenericFunctionTypes(instance, declaration);
+                try
+                {
+                    var context = new StatementWriteContext(declaration);
+                    context.WriteDeclarations(writer);
+                    foreach (var statement in declaration.Body ?? [])
+                    {
+                        WriteStatement(writer, statement, declaration, moduleName, context);
+                    }
+                    context.WriteEpilogue(writer);
+                }
+                finally
+                {
+                    restoreTypes();
+                }
+            }
+            else if (SemanticBinder.IsGenericClosedMethodForwardReturnBody(declaration))
             {
                 var restoreTypes = ApplyClosedGenericFunctionTypes(instance, declaration);
                 try
@@ -7772,9 +7821,15 @@ public static partial class CCodeOutputGenerator
                 break;
 
             case ThrowStatement throwStatement:
-                writer.WriteLine(throwStatement.Expression is null
-                    ? "CX_RETHROW();"
-                    : $"CX_THROW({ToCExpression(throwStatement.Expression, functionDeclaration, moduleName)});");
+                if (throwStatement.Expression is null)
+                {
+                    context.WriteRethrow(writer);
+                }
+                else
+                {
+                    writer.WriteLine(
+                        $"CX_THROW({ToCExpression(throwStatement.Expression, functionDeclaration, moduleName)});");
+                }
                 break;
 
             case TryStatement tryStatement:
@@ -8327,7 +8382,9 @@ public static partial class CCodeOutputGenerator
         private int _catchDepth;
         private int _finallyBodyDepth;
         private readonly List<string> _frames = [];
+        private readonly List<string> _catchExceptionStates = [];
         private readonly List<FinallyScope> _finallyScopes = [];
+        private readonly List<string> _activeFinallyExceptionStates = [];
         private readonly Stack<FlowTarget> _breakTargets = [];
         private readonly Stack<FlowTarget> _continueTargets = [];
 
@@ -8386,6 +8443,7 @@ public static partial class CCodeOutputGenerator
             var scope = new FinallyScope(
                 $"__cx_finally_frame_{id}",
                 $"__cx_finally_{id}",
+                $"__cx_finally_exception_{id}",
                 _frames.Count);
             _finallyScopes.Add(scope);
             _frames.Add(scope.FrameName);
@@ -8453,10 +8511,60 @@ public static partial class CCodeOutputGenerator
             }
         }
 
-        public void EnterCatch() => _catchDepth++;
-        public void LeaveCatch() => _catchDepth--;
-        public void EnterFinallyBody() => _finallyBodyDepth++;
-        public void LeaveFinallyBody() => _finallyBodyDepth--;
+        public string NextCatchExceptionStateName() =>
+            $"__cx_catch_exception_{++_nextId}";
+
+        public void EnterCatch(string exceptionStateName)
+        {
+            _catchDepth++;
+            _catchExceptionStates.Add(exceptionStateName);
+        }
+
+        public void LeaveCatch(string exceptionStateName)
+        {
+            _catchDepth--;
+            if (_catchExceptionStates.Count == 0 ||
+                _catchExceptionStates[^1] != exceptionStateName)
+            {
+                throw new InternalCompilerException("Catch exception state generation stack is unbalanced.");
+            }
+            _catchExceptionStates.RemoveAt(_catchExceptionStates.Count - 1);
+        }
+        public void EnterFinallyBody(FinallyScope scope)
+        {
+            _finallyBodyDepth++;
+            _activeFinallyExceptionStates.Add(scope.SavedExceptionName);
+        }
+
+        public void LeaveFinallyBody(FinallyScope scope)
+        {
+            _finallyBodyDepth--;
+            if (_activeFinallyExceptionStates.Count == 0 ||
+                _activeFinallyExceptionStates[^1] != scope.SavedExceptionName)
+            {
+                throw new InternalCompilerException("Finally exception state generation stack is unbalanced.");
+            }
+            _activeFinallyExceptionStates.RemoveAt(_activeFinallyExceptionStates.Count - 1);
+        }
+
+        public void WriteRethrow(IndentingWriter writer)
+        {
+            if (_catchDepth > 0)
+            {
+                foreach (var stateName in _catchExceptionStates.AsEnumerable().Reverse())
+                {
+                    writer.WriteLine($"cx_exception_restore_if_clear(&{stateName});");
+                }
+            }
+            if (_finallyBodyDepth > 0)
+            {
+                foreach (var stateName in _activeFinallyExceptionStates.AsEnumerable().Reverse())
+                {
+                    writer.WriteLine($"cx_exception_restore_if_clear(&{stateName});");
+                }
+            }
+            writer.WriteLine("CX_RETHROW();");
+        }
 
         public void WriteCatchClear(IndentingWriter writer)
         {
@@ -8507,6 +8615,7 @@ public static partial class CCodeOutputGenerator
     private sealed record FinallyScope(
         string FrameName,
         string CleanupLabel,
+        string SavedExceptionName,
         int EntryFrameDepth)
     {
         public List<FlowTransfer> Transfers { get; } = [];
@@ -8525,6 +8634,7 @@ public static partial class CCodeOutputGenerator
         if (statement.FinallyBody is not null)
         {
             var finallyScope = context.PushFinally();
+            writer.WriteLine($"struct cx_exception {finallyScope.SavedExceptionName} = {{0}};");
             writer.WriteLine($"struct cx_exception_frame {finallyScope.FrameName};");
             writer.WriteLine($"cx_exception_push(&{finallyScope.FrameName});");
             writer.WriteLine($"if (setjmp({finallyScope.FrameName}.environment) == 0)");
@@ -8545,14 +8655,16 @@ public static partial class CCodeOutputGenerator
             {
                 writer.WriteLine($"{finallyScope.CleanupLabel}:;");
             }
-            context.EnterFinallyBody();
+            writer.WriteLine($"cx_exception_suspend(&{finallyScope.SavedExceptionName});");
+            context.EnterFinallyBody(finallyScope);
             WriteControlledStatement(
                 writer,
                 statement.FinallyBody,
                 functionDeclaration,
                 moduleName,
                 context);
-            context.LeaveFinallyBody();
+            context.LeaveFinallyBody(finallyScope);
+            writer.WriteLine($"cx_exception_restore_if_clear(&{finallyScope.SavedExceptionName});");
             writer.WriteLine("if (cx_exception_pending())");
             writer.WriteLine("{");
             writer.IncreaseIndent();
@@ -8603,6 +8715,7 @@ public static partial class CCodeOutputGenerator
                 $"cx_exception_current(), {typeInfo}))");
             writer.WriteLine("{");
             writer.IncreaseIndent();
+            var catchExceptionStateName = context.NextCatchExceptionStateName();
             if (clause.VariableName is not null)
             {
                 if (clause.VariableSymbol?.IsCaptured == true)
@@ -8624,6 +8737,9 @@ public static partial class CCodeOutputGenerator
                 }
             }
 
+            writer.WriteLine($"struct cx_exception {catchExceptionStateName} = {{0}};");
+            writer.WriteLine($"cx_exception_suspend(&{catchExceptionStateName});");
+
             if (clause.Filter is not null)
             {
                 WriteExpressionTemporaries(writer, [clause.Filter]);
@@ -8637,13 +8753,20 @@ public static partial class CCodeOutputGenerator
                 writer.IncreaseIndent();
             }
 
-            context.EnterCatch();
+            context.EnterCatch(catchExceptionStateName);
             WriteStatement(writer, clause.Body, functionDeclaration, moduleName, context);
-            context.LeaveCatch();
+            context.LeaveCatch(catchExceptionStateName);
             writer.WriteLine("cx_exception_clear();");
 
             if (clause.Filter is not null)
             {
+                writer.DecreaseIndent();
+                writer.WriteLine("}");
+                writer.WriteLine("else");
+                writer.WriteLine("{");
+                writer.IncreaseIndent();
+                writer.WriteLine(
+                    $"cx_exception_restore_if_clear(&{catchExceptionStateName});");
                 writer.DecreaseIndent();
                 writer.WriteLine("}");
             }
@@ -9557,13 +9680,17 @@ public static partial class CCodeOutputGenerator
         IReadOnlyCollection<DeclarationBase> declarations,
         IReadOnlyCollection<FunctionDeclaration> localFunctions)
     {
-        var expressions = EnumerateFunctions(declarations)
+        var bodyExpressions = EnumerateFunctions(declarations)
             .Concat(localFunctions)
             .Distinct()
             .SelectMany(function => EnumerateStatements(function.Body ?? [])
                 .SelectMany(GetDirectExpressions)
-                .SelectMany(EnumerateAllExpressions))
-            .ToArray();
+                .SelectMany(EnumerateAllExpressions));
+        var initializerExpressions = EnumerateFields(declarations)
+            .Select(field => field.Initializer)
+            .OfType<ExpressionBase>()
+            .SelectMany(EnumerateAllExpressions);
+        var expressions = bodyExpressions.Concat(initializerExpressions).ToArray();
         return expressions
             .OfType<MemberAccessExpression>()
             .Concat(expressions
@@ -9574,6 +9701,44 @@ public static partial class CCodeOutputGenerator
             .DistinctBy(memberAccess => memberAccess.FunctionValueAdapterName);
     }
 
+    private static void WriteStaticInitializerFunctionValueAdapterPrototypes(
+        IndentingWriter writer,
+        IReadOnlyCollection<DeclarationBase> declarations)
+    {
+        var symbols = EnumerateFields(declarations)
+            .Select(field => field.Initializer)
+            .OfType<ExpressionBase>()
+            .SelectMany(EnumerateAllExpressions)
+            .SelectMany(expression => expression switch
+            {
+                IdentifierExpression { FunctionValueSymbol: { } symbol } =>
+                    (IEnumerable<FunctionSymbol>)[symbol],
+                IdentifierExpression { TargetMethodValue.FunctionValueSymbol: { } symbol } =>
+                    (IEnumerable<FunctionSymbol>)[symbol],
+                MemberAccessExpression { FunctionValueSymbol: { } symbol } =>
+                    (IEnumerable<FunctionSymbol>)[symbol],
+                _ => Array.Empty<FunctionSymbol>(),
+            })
+            .Where(symbol => (symbol.ImplementationDeclaration ?? symbol.Declaration)
+                is { IsStatic: true })
+            .DistinctBy(GetFunctionValueReflectionIdentifier)
+            .ToArray();
+        foreach (var symbol in symbols)
+        {
+            var adapterName = GetFunctionValueAdapterCIdentifier(symbol);
+            var reflectionName = GetFunctionValueReflectionIdentifier(symbol);
+            var parameters = symbol.ParameterTypes.Select((type, index) =>
+                $"{ToCParameterType(type)} __cx_arg_{index}");
+            var signature = new[] { "void *__cx_environment" }.Concat(parameters);
+            writer.WriteLine(
+                $"static {symbol.ReturnType.ToCReturnType(false)} {adapterName}(" +
+                $"{string.Join(", ", signature)});");
+            writer.WriteLine(
+                $"static const struct cx_reflection_function *{reflectionName}_get(void);");
+        }
+        if (symbols.Length != 0) writer.WriteLine();
+    }
+
     private static void WriteFunctionValueAdapters(
         IndentingWriter writer,
         IReadOnlyCollection<DeclarationBase> declarations,
@@ -9582,6 +9747,11 @@ public static partial class CCodeOutputGenerator
         bool includeReflectionDescriptors = true)
     {
         var methodValues = EnumerateMethodValueExpressions(declarations, localFunctions).ToArray();
+        var fieldInitializerExpressions = EnumerateFields(declarations)
+            .Select(field => field.Initializer)
+            .OfType<ExpressionBase>()
+            .SelectMany(EnumerateAllExpressions)
+            .ToArray();
         var functions = EnumerateFunctions(declarations)
             .Concat(localFunctions)
             .Distinct()
@@ -9591,6 +9761,10 @@ public static partial class CCodeOutputGenerator
             .OfType<IdentifierExpression>()
             .Where(identifier => identifier.FunctionValueSymbol is not null)
             .Select(identifier => identifier.FunctionValueSymbol!)
+            .Concat(fieldInitializerExpressions
+                .OfType<IdentifierExpression>()
+                .Where(identifier => identifier.FunctionValueSymbol is not null)
+                .Select(identifier => identifier.FunctionValueSymbol!))
             .Concat(methodValues
                 .Where(methodValue => methodValue.FunctionValueIsStatic)
                 .Select(methodValue => methodValue.FunctionValueSymbol!))
@@ -10839,8 +11013,8 @@ public static partial class CCodeOutputGenerator
             invocation.Arguments.Count == (arrayMethod.Name == "Get" ? 1 : 2))
         {
             var elementType = arrayMethod.Name == "Get"
-                ? invocation.InferredType ?? target.ReturnType
-                : invocation.Arguments[1].InferredType ?? target.ParameterTypes[1];
+                ? target.ReturnType
+                : target.ParameterTypes[1];
             var elementCType = elementType is GenericType
                 ? "cx_ptr"
                 : elementType.ToCIdentifier(false);
@@ -11032,14 +11206,13 @@ public static partial class CCodeOutputGenerator
                         $"(({constrainedReceiverType.ToCIdentifier(false)})({receiver}))",
                         true,
                         invocation.ReceiverBaseDepth);
-                if (target.SpecializationName is not null &&
-                    target.Declaration?.ParentClassDeclaration is
-                        { ClassType: ClassType.Class, GenericTypeNames.Length: > 0 } genericParent)
+                if (target.Declaration?.ParentClassDeclaration is
+                        { ClassType: ClassType.Class, GenericTypeNames.Length: > 0 } genericParent &&
+                    target.ClosedContainingType is { ConstructedIdentity: not null } closedType)
                 {
                     var parentModule = genericParent.ProjectName ?? moduleName;
                     var genericReceiverConst = target.Declaration.Const ? "const " : string.Empty;
-                    var genericReceiverType = target.ClosedContainingType is
-                        { ConstructedIdentity: not null } closedType &&
+                    var genericReceiverType = target.SpecializationName is not null &&
                         RequiresClosedValueLayout(closedType)
                             ? closedType.ConstructedIdentity.CIdentifier
                             : genericParent.ToCIdentifier(parentModule, false);
@@ -11526,15 +11699,22 @@ public static partial class CCodeOutputGenerator
             return $"({interfaceReceiverTemporaryName} = {receiverExpression!}, {call})";
         }
 
-        if (receiver is not null && receiverBaseDepth == 0 &&
+        var implicitVirtualReceiver = receiver is null && !property.IsStatic
+            ? GetImplicitReceiverExpression(functionDeclaration)
+            : null;
+        if ((receiver is not null || implicitVirtualReceiver is not null) &&
+            receiverBaseDepth == 0 &&
             accessor.Declaration?.BodyFunction is
                 { VirtualSlotIndex: { } classSlot, VirtualContract: { } contract } &&
             contract.ParentClassDeclaration is { GenericTypeNames.Length: 0 } contractOwner)
         {
             var receiverType = ToCReceiverType(
                 contractOwner, contractOwner.ProjectName ?? moduleName, contract.Const);
+            var dispatchReceiverExpression = receiverExpression ??
+                implicitVirtualReceiver!;
             var receiverArgument = $"({receiverType})" +
-                $"({ToCBaseReceiver(receiverExpression!, IsCPointerReceiver(receiver), receiverBaseDepth)})";
+                $"({ToCBaseReceiver(dispatchReceiverExpression,
+                    receiver is null || IsCPointerReceiver(receiver), receiverBaseDepth)})";
             var parameterTypes = new[]
             {
                 ToCReceiverType(contractOwner,
@@ -11913,7 +12093,8 @@ public static partial class CCodeOutputGenerator
                             $"(&({receiverExpression})))";
                         receiverIsCPointer = true;
                     }
-                    else if (closedReceiverType is NamedType closedGenericPropertyOwner &&
+                    else if (UnwrapConst(receiver.InferredType!) is
+                        NamedType closedGenericPropertyOwner &&
                         closedGenericPropertyOwner.ClassType == ClassType.Class &&
                         closedGenericPropertyOwner.TypeArguments.Any() &&
                         property.ContainingClassType == ClassType.Class &&
@@ -12621,6 +12802,13 @@ public static partial class CCodeOutputGenerator
         if (unwrappedSourceType is DecimalType && unwrappedTargetType is IntTypeBase or FloatTypeBase or CharType or DecimalType ||
             unwrappedTargetType is DecimalType && unwrappedSourceType is IntTypeBase or FloatTypeBase or CharType)
             return ToCDecimalConversion(value, unwrappedSourceType, unwrappedTargetType);
+        var sourceIsEnum = unwrappedSourceType is NamedType { ClassType: ClassType.Enum };
+        var targetIsEnum = unwrappedTargetType is NamedType { ClassType: ClassType.Enum };
+        var sourceIsNumeric = unwrappedSourceType is IntTypeBase or CharType;
+        var targetIsNumeric = unwrappedTargetType is IntTypeBase or CharType;
+        if (sourceIsEnum && (targetIsEnum || targetIsNumeric) ||
+            targetIsEnum && sourceIsNumeric)
+            return $"(({targetCType})({value}))";
         var sourceIsOpenGenericParameter = IsOpenGenericParameter(
             unwrappedSourceType, functionDeclaration);
         var targetIsOpenGenericParameter = IsOpenGenericParameter(
@@ -12807,7 +12995,7 @@ public static partial class CCodeOutputGenerator
             .Zip(constructor.ParameterTypes)
             .Select(pair => ToCExpressionAsType(
                 pair.First,
-                pair.Second,
+                UnwrapConst(pair.Second),
                 functionDeclaration,
                 moduleName))
             .ToArray();
@@ -13271,9 +13459,9 @@ public static partial class CCodeOutputGenerator
     }
 
     private static string ToCMutableArrayPointer(TypeBase? arrayType, string expression) =>
-        arrayType is ConstType
-            ? $"((struct cxcore_System_Collections_Array*)({expression}))"
-            : expression;
+        arrayType is null
+            ? expression
+            : $"((struct cxcore_System_Collections_Array*)({expression}))";
 
     private static QualifiedIdentifier FlattenIdentifier(ExpressionBase expression)
     {

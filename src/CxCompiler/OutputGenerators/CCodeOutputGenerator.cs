@@ -358,6 +358,9 @@ public static partial class CCodeOutputGenerator
             Path.Combine(projectDirectory, ".bin"));
         fileWriter.WriteLine(
             $"set(CX_BIN_DIRECTORY \"${{CMAKE_CURRENT_LIST_DIR}}/{EscapeCMakePath(binaryDirectory)}\")");
+        fileWriter.WriteLine("if(DEFINED CX_OUTPUT_DIRECTORY_ROOT AND NOT CX_OUTPUT_DIRECTORY_ROOT STREQUAL \"\")");
+        fileWriter.WriteLine($"    set(CX_BIN_DIRECTORY \"${{CX_OUTPUT_DIRECTORY_ROOT}}/{EscapeCMakePath(project.Name)}\")");
+        fileWriter.WriteLine("endif()");
         fileWriter.WriteLine("set(CMAKE_RUNTIME_OUTPUT_DIRECTORY \"${CX_BIN_DIRECTORY}\")");
         fileWriter.WriteLine("set(CMAKE_LIBRARY_OUTPUT_DIRECTORY \"${CX_BIN_DIRECTORY}\")");
         fileWriter.WriteLine("set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY \"${CMAKE_CURRENT_BINARY_DIR}\")");
@@ -375,6 +378,11 @@ public static partial class CCodeOutputGenerator
         fileWriter.WriteLine("    set(BUILD_TESTING OFF CACHE BOOL \"\" FORCE)");
         fileWriter.WriteLine("    add_subdirectory(\"${CXCORE_SOURCE_DIR}\" \"${CMAKE_CURRENT_BINARY_DIR}/cxcore\")");
         fileWriter.WriteLine("endif()");
+        fileWriter.WriteLine("if(TARGET cxcore AND DEFINED CX_OUTPUT_DIRECTORY_ROOT AND NOT CX_OUTPUT_DIRECTORY_ROOT STREQUAL \"\")");
+        fileWriter.WriteLine("    set_target_properties(cxcore PROPERTIES");
+        fileWriter.WriteLine("        RUNTIME_OUTPUT_DIRECTORY \"${CX_OUTPUT_DIRECTORY_ROOT}/cxcore\"");
+        fileWriter.WriteLine("        LIBRARY_OUTPUT_DIRECTORY \"${CX_OUTPUT_DIRECTORY_ROOT}/cxcore\")");
+        fileWriter.WriteLine("endif()");
         fileWriter.WriteLine("if(NOT DEFINED CXCORE_ABI_VERSION)");
         fileWriter.WriteLine("    message(FATAL_ERROR \"This generated project requires a cxcore runtime that publishes CXCORE_ABI_VERSION (required ABI 1).\")");
         fileWriter.WriteLine("elseif(NOT CXCORE_ABI_VERSION EQUAL 1)");
@@ -388,6 +396,9 @@ public static partial class CCodeOutputGenerator
             fileWriter.WriteLine(
                 "    message(FATAL_ERROR \"The cxcore source project must be built with its own CMake project.\")");
             fileWriter.WriteLine("endif()");
+            fileWriter.WriteLine("set_target_properties(cxcore PROPERTIES");
+            fileWriter.WriteLine("    RUNTIME_OUTPUT_DIRECTORY \"${CX_BIN_DIRECTORY}\"");
+            fileWriter.WriteLine("    LIBRARY_OUTPUT_DIRECTORY \"${CX_BIN_DIRECTORY}\")");
         }
         else switch (project.Type)
         {
@@ -405,6 +416,21 @@ public static partial class CCodeOutputGenerator
 
             default:
                 throw new ArgumentOutOfRangeException($"Invalid CxProjectType {project.Type}");
+        }
+
+        // CX project dependencies are copied beside generated Linux targets
+        // after linking. For targets without an explicit native runtime search
+        // path, use that colocated path instead of embedding dependency build
+        // directories, which can form RPATH cycles or leave non-relocatable
+        // paths in shared modules.
+        bool hasLinuxNativeRuntimeSearchPaths = project.NativeLibraries.Values.Any(
+            dependency => dependency.Linux is not null &&
+                dependency.Linux.RuntimeSearchPaths.Count > 0);
+        if (project.Name != "cxcore" && !hasLinuxNativeRuntimeSearchPaths)
+        {
+            fileWriter.WriteLine("if(NOT CX_STATIC_LINK AND CMAKE_SYSTEM_NAME STREQUAL \"Linux\")");
+            fileWriter.WriteLine($"    set_target_properties({project.Name} PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH \"$ORIGIN\")");
+            fileWriter.WriteLine("endif()");
         }
 
         fileWriter.WriteLine(
@@ -475,6 +501,16 @@ public static partial class CCodeOutputGenerator
                 continue;
             }
 
+            // cxpm extracts repository-root package sources beneath source/;
+            // generated CMake still lives beside that directory in .obj/.
+            // Resolve native include paths from the extracted source tree when
+            // present so dependent native sources can use packaged headers.
+            var packagedSourceRoot = Path.Combine(dependencyDirectory, "source");
+            if (Directory.Exists(Path.Combine(packagedSourceRoot, "platform")))
+            {
+                dependencyRoot = packagedSourceRoot;
+            }
+
             AddNativeIncludeDirectory(dependencyDirectory);
             AddNativeIncludeDirectory(Path.Combine(dependencyRoot, "inc"));
             AddNativeIncludeDirectory(Path.Combine(dependencyRoot, "include"));
@@ -497,6 +533,11 @@ public static partial class CCodeOutputGenerator
         {
             fileWriter.WriteLine($"if(TARGET cxcore)");
             fileWriter.WriteLine($"    target_link_libraries({project.Name} PRIVATE cxcore)");
+            fileWriter.WriteLine("    if(NOT CX_STATIC_LINK)");
+            fileWriter.WriteLine(
+                $"        add_custom_command(TARGET {project.Name} POST_BUILD COMMAND ${{CMAKE_COMMAND}} -E copy_if_different \"$<TARGET_FILE:cxcore>\" \"$<TARGET_FILE_DIR:{project.Name}>\")");
+            WriteSharedProjectRuntimeFiles(fileWriter, project.Name, "cxcore");
+            fileWriter.WriteLine("    endif()");
             fileWriter.WriteLine($"endif()");
         }
         foreach (var (directory, name) in project.ResolvedProjectDirectories
@@ -515,12 +556,32 @@ public static partial class CCodeOutputGenerator
             fileWriter.WriteLine("if(NOT CX_STATIC_LINK)");
             fileWriter.WriteLine(
                 $"    add_custom_command(TARGET {project.Name} POST_BUILD COMMAND ${{CMAKE_COMMAND}} -E copy_if_different \"$<TARGET_FILE:{name}>\" \"$<TARGET_FILE_DIR:{project.Name}>\")");
+            WriteSharedProjectRuntimeFiles(fileWriter, project.Name, name);
             fileWriter.WriteLine("endif()");
         }
 
         WriteNativeDependencies(fileWriter, project, projectDirectory, outputDirectory);
         fileWriter.Flush();
         fileWriter.Close();
+    }
+
+    private static void WriteSharedProjectRuntimeFiles(
+        StreamWriter fileWriter,
+        string projectName,
+        string dependencyName)
+    {
+        fileWriter.WriteLine(
+            $"        get_target_property(_cx_dependency_runtime_files {dependencyName} INTERFACE_CX_RUNTIME_FILES)");
+        fileWriter.WriteLine("        if(_cx_dependency_runtime_files)");
+        fileWriter.WriteLine("            foreach(_cx_dependency_runtime_file IN LISTS _cx_dependency_runtime_files)");
+        fileWriter.WriteLine(
+            $"                add_custom_command(TARGET {projectName} POST_BUILD COMMAND ${{CMAKE_COMMAND}} -E copy_if_different \"${{_cx_dependency_runtime_file}}\" \"$<TARGET_FILE_DIR:{projectName}>\")");
+        fileWriter.WriteLine(
+            $"                set_property(TARGET {projectName} APPEND PROPERTY INTERFACE_CX_RUNTIME_FILES \"${{_cx_dependency_runtime_file}}\")");
+        fileWriter.WriteLine("            endforeach()");
+        fileWriter.WriteLine("        endif()");
+        fileWriter.WriteLine(
+            $"        set_property(TARGET {projectName} APPEND PROPERTY INTERFACE_CX_RUNTIME_FILES \"$<TARGET_FILE:{dependencyName}>\")");
     }
 
     private static IEnumerable<string> EnumerateNativeCSourceFiles(
@@ -661,7 +722,8 @@ public static partial class CCodeOutputGenerator
             ? GetPublicApiGenericTypeInstances(project, publicTypeNames!)
             : project.GenericTypeInstances, project.ReferencedGenericTypeIdentities);
         var genericFunctionInstances = publicApi
-            ? project.GenericFunctionInstances.Where(IsPublicApiGenericFunction).ToArray()
+            ? project.GenericFunctionInstances.Where(function =>
+                IsPublicApiGenericFunction(function, publicTypeNames!)).ToArray()
             : project.GenericFunctionInstances;
 
         writer.WriteLine("//");
@@ -1377,7 +1439,7 @@ public static partial class CCodeOutputGenerator
             var export = declaration.MemberModifiers.Contains(MemberModifier.Public)
                 ? $"{GetModuleApiName(instance.ModuleName)} "
                 : string.Empty;
-            writer.WriteLine($"extern {export}{instance.ReturnType.ToCIdentifier(false)} " +
+            writer.WriteLine($"extern {export}{instance.ReturnType.ToCReturnType(false)} " +
                 $"{name}({string.Join(", ", parameters)});");
         }
     }
@@ -1470,6 +1532,7 @@ public static partial class CCodeOutputGenerator
         writer.WriteLine("#include <windows.h>");
         writer.WriteLine("#endif");
         writer.WriteLine();
+        WriteFunctionTypeHelperDeclarations(writer, declarations, genericTypeInstances);
 
         writer.WriteLine("//");
         writer.WriteLine("// Strings");
@@ -1511,6 +1574,7 @@ public static partial class CCodeOutputGenerator
         WriteGenericVirtualDispatchRegistrations(
             writer, genericVirtualEntries, project.Name);
         WriteModuleInfoDefinition(writer, project);
+        WriteStaticInitializerFunctionValueAdapterPrototypes(writer, declarations);
         WriteModuleInitializationFunction(
             writer, project, genericTypeInstances, genericVirtualEntries);
         writer.WriteLine();
@@ -1625,6 +1689,8 @@ public static partial class CCodeOutputGenerator
 
     private static void WriteArgumentStringHelper(IndentingWriter writer)
     {
+        writer.WriteLine("extern void cxcore_System_String___constructor__2(" +
+            "struct cxcore_System_String* value, cx_uint length, cx_ptr data);");
         writer.WriteLine("#if defined(_WIN32)");
         writer.WriteLine("static struct cxcore_System_String* " +
             "__cx_string_from_main_argument(const wchar_t *value)");
@@ -2462,6 +2528,10 @@ public static partial class CCodeOutputGenerator
         {
             return;
         }
+        if (IsStableCollectionReferenceType(type))
+        {
+            return;
+        }
         if (RequiresClosedValueLayout(type))
         {
             ValidateClosedValueLayout(declaration);
@@ -2620,10 +2690,16 @@ public static partial class CCodeOutputGenerator
     {
         return type.ClassType != ClassType.Interface &&
             !ArrayType.TryGetElementType(type, out _) &&
+            !IsStableCollectionReferenceType(type) &&
             type.ConstructedIdentity is not null &&
             (type.ClassType == ClassType.Struct ||
              type.TypeArguments.Any(IsValueTypeArgument));
     }
+
+    private static bool IsStableCollectionReferenceType(NamedType type) =>
+        type.ClassType == ClassType.Class && type.TypeArguments.Count > 0 &&
+        string.Join(".", type.ResolvedTypeFullName.Parts.Skip(1)) ==
+            "System.Collections.List";
 
     private static bool IsStableTaskReferenceType(NamedType type) =>
         type.ClassType == ClassType.Class &&
@@ -4376,6 +4452,8 @@ public static partial class CCodeOutputGenerator
                             implementation, declaration) ||
                         IsClosedGenericInterfaceOwnerMethod(
                             implementation, declaration) ||
+                        IsClosedGenericInterfaceFieldForwarder(
+                            implementation, declaration) ||
                         IsClosedGenericGenericResultExpressionMethod(
                             implementation, declaration, fields) ||
                         GetClosedGenericInterfaceReturnedParameterIndex(
@@ -4388,6 +4466,8 @@ public static partial class CCodeOutputGenerator
                         GetClosedGenericSimpleFieldAssignments(
                             implementation, declaration, fields) is not null ||
                         IsClosedGenericInterfaceOwnerMethod(implementation, declaration) ||
+                        IsClosedGenericInterfaceFieldForwarder(
+                            implementation, declaration) ||
                         IsClosedGenericFieldConstantSetter(implementation, declaration, fields) ||
                         IsClosedGenericDefaultFieldSetter(implementation, declaration, fields) ||
                         GetClosedGenericInterfaceReturnedParameterIndex(
@@ -4487,6 +4567,33 @@ public static partial class CCodeOutputGenerator
                         ReferenceEquals(accessor.BodyFunction, method) &&
                         (IsClosedGenericInterfaceForwardingPropertyAccessor(accessor) ||
                          IsClosedGenericInterfaceProjectionPropertyAccessor(accessor))));
+    }
+
+    private static bool IsClosedGenericInterfaceFieldForwarder(
+        FunctionDeclaration method,
+        ClassDeclaration declaration)
+    {
+        if (method.IsStatic || method.GenericTypeNames.Length != 0 ||
+            method.Body is not [ReturnStatement { Expression: { } result }])
+        {
+            return false;
+        }
+
+        var invocations = EnumerateBodyExpressions(method.Body)
+            .OfType<InvocationExpression>().ToArray();
+        if (invocations.Length != 1 ||
+            result is not InvocationExpression && result is not CastExpression)
+        {
+            return false;
+        }
+
+        var invocation = invocations[0];
+        var interfaceType = invocation.DispatchInterfaceType ??
+            invocation.OpenDispatchInterfaceType;
+        return interfaceType is
+                { ClassType: ClassType.Interface, TypeArguments.Count: > 0 } &&
+            interfaceType.TypeArguments.Any(argument =>
+                ContainsGenericParameter(argument, declaration.GenericTypeNames));
     }
 
     private static bool IsClosedGenericOwnerConstructedResultAccessor(
@@ -5492,7 +5599,7 @@ public static partial class CCodeOutputGenerator
             else
             {
                 callArguments.Add(
-                    $"({parameterType.ToCIdentifier(false)})__arguments[{parameterIndex}]");
+                    $"({UnwrapConst(parameterType).ToCIdentifier(false)})__arguments[{parameterIndex}]");
             }
         }
 
@@ -5555,7 +5662,7 @@ public static partial class CCodeOutputGenerator
             else
             {
                 callArguments.Add(
-                    $"({parameterType.ToCIdentifier(false)})__arguments[{parameterIndex}]");
+                    $"({UnwrapConst(parameterType).ToCIdentifier(false)})__arguments[{parameterIndex}]");
             }
         }
 
@@ -5883,7 +5990,7 @@ public static partial class CCodeOutputGenerator
             else
             {
                 callArguments.Add(
-                    $"({parameterType.ToCIdentifier(false)})__arguments[{index}]");
+                    $"({UnwrapConst(parameterType).ToCIdentifier(false)})__arguments[{index}]");
             }
         }
 
@@ -7647,8 +7754,10 @@ public static partial class CCodeOutputGenerator
         {
             var virtualContract = implementation.VirtualContract ?? implementation;
             var receiverConst = virtualContract.Const ? "const " : string.Empty;
+            var receiverModule =
+                virtualContract.ParentClassDeclaration!.ProjectName ?? moduleName;
             var receiverType =
-                $"{receiverConst}{virtualContract.ParentClassDeclaration!.ToCIdentifier(moduleName)}*";
+                $"{receiverConst}{virtualContract.ParentClassDeclaration.ToCIdentifier(receiverModule)}*";
             var parameterTypes = new[] { receiverType }.Concat(
                 virtualContract.Parameters.Select(parameter =>
                     parameter.ParameterType.ToCIdentifier(false)));
@@ -7661,18 +7770,44 @@ public static partial class CCodeOutputGenerator
         else if (slot.ImplementationFunction is { } directImplementation)
         {
             var receiverConst = directImplementation.Const ? "const " : string.Empty;
+            var receiverModule =
+                directImplementation.ParentClassDeclaration!.ProjectName ?? moduleName;
             var receiver =
-                $"({receiverConst}{directImplementation.ParentClassDeclaration!.ToCIdentifier(moduleName)}*)__root";
+                $"({receiverConst}{directImplementation.ParentClassDeclaration.ToCIdentifier(receiverModule)}*)__root";
+            var implementationArguments = new List<string>(argumentNames);
+            for (var index = 0; index < Math.Min(
+                slot.Parameters.Count, directImplementation.Parameters.Count); index++)
+            {
+                var implementationParameter =
+                    UnwrapConst(directImplementation.Parameters[index].ParameterType);
+                if (implementationParameter is not NamedType
+                    { ClassType: ClassType.Class })
+                {
+                    continue;
+                }
+
+                var slotParameterCType =
+                    slot.Parameters[index].ParameterType.ToCIdentifier(false);
+                var implementationParameterCType =
+                    directImplementation.Parameters[index].ParameterType.ToCIdentifier(false);
+                if (!string.Equals(slotParameterCType, implementationParameterCType,
+                    StringComparison.Ordinal))
+                {
+                    implementationArguments[index] =
+                        $"({implementationParameterCType}){argumentNames[index]}";
+                }
+            }
             call = $"{ToCFunctionName(directImplementation, moduleName)}(" +
-                $"{string.Join(", ", new[] { receiver }.Concat(argumentNames))})";
+                $"{string.Join(", ", new[] { receiver }.Concat(implementationArguments))})";
         }
         else
         {
             var accessor = slot.ImplementationAccessor!;
             var property = accessor.ParentPropertyDeclaration;
             var receiverConst = accessor.Const ? "const " : string.Empty;
+            var receiverModule = property.ParentClassDeclaration.ProjectName ?? moduleName;
             var receiver =
-                $"({receiverConst}{property.ParentClassDeclaration.ToCIdentifier(moduleName)}*)__root";
+                $"({receiverConst}{property.ParentClassDeclaration.ToCIdentifier(receiverModule)}*)__root";
             call = $"{ToCPropertyAccessorName(accessor, moduleName)}(" +
                 $"{string.Join(", ", new[] { receiver }.Concat(argumentNames))})";
         }
@@ -9121,6 +9256,26 @@ public static partial class CCodeOutputGenerator
     private static bool IsPublicApiGenericFunction(FunctionSymbol function) =>
         function.Declaration is { } declaration && IsPublicApiFunction(declaration);
 
+    private static bool IsPublicApiGenericFunction(
+        FunctionSymbol function,
+        IReadOnlySet<QualifiedIdentifier> publicTypeNames)
+    {
+        if (!IsPublicApiGenericFunction(function)) return false;
+
+        bool UsesPublicTypes(TypeBase type)
+        {
+            var referencedTypes = new HashSet<QualifiedIdentifier>();
+            AddTypeReferences(type, referencedTypes);
+            return referencedTypes.All(publicTypeNames.Contains);
+        }
+
+        return function.GenericTypeArguments.Values.All(UsesPublicTypes) &&
+            function.ParameterTypes.All(UsesPublicTypes) &&
+            UsesPublicTypes(function.ReturnType) &&
+            (function.ClosedContainingType is null ||
+             UsesPublicTypes(function.ClosedContainingType));
+    }
+
     internal static IReadOnlyCollection<(NamedType Type, ClassDeclaration Declaration)>
         GetPublicApiGenericTypeInstances(CxProject project)
     {
@@ -9141,8 +9296,13 @@ public static partial class CCodeOutputGenerator
             .ToArray();
 
     internal static IReadOnlyCollection<FunctionSymbol> GetPublicApiGenericFunctionInstances(
-        CxProject project) =>
-        project.GenericFunctionInstances.Where(IsPublicApiGenericFunction).ToArray();
+        CxProject project)
+    {
+        var publicTypeNames = GetPublicApiTypeNames(
+            GetDeclarations(project), GetReferencedDeclarations(project));
+        return project.GenericFunctionInstances.Where(function =>
+            IsPublicApiGenericFunction(function, publicTypeNames)).ToArray();
+    }
 
     private static IReadOnlyCollection<(NamedType Type, ClassDeclaration Declaration)>
         GetPublicApiGenericTypeInstances(
@@ -9199,7 +9359,7 @@ public static partial class CCodeOutputGenerator
         }
 
         foreach (var function in project.GenericFunctionInstances
-            .Where(IsPublicApiGenericFunction))
+            .Where(function => IsPublicApiGenericFunction(function, publicTypeNames)))
         {
             AddConstructedTypeIdentities(function.ReturnType, publicConstructedTypes,
                 project, arrayDeclaration);
@@ -9551,6 +9711,14 @@ public static partial class CCodeOutputGenerator
 
     private static string ToCReturnType(this TypeBase typeBase, bool @const)
     {
+        if (typeBase is ConstType { UnderlyingType: NullableType nullableType })
+        {
+            // Nullable<T> is returned as a C struct value. A top-level const
+            // qualifier on that value is discarded by C and triggers
+            // -Wignored-qualifiers under strict consumer builds.
+            return nullableType.ToCIdentifier(@const: false);
+        }
+
         if (IsGenericValueType(typeBase))
         {
             return "void";

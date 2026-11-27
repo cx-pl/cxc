@@ -6,7 +6,7 @@ namespace Cx.Compiler.Generators;
 // CX implementation of protocol v3 framing. Integer fields are little-endian;
 // payloads remain opaque native bytes until a typed codec validates them.
 public static class GeneratorProtocolTransport {
-    public static const ushort CurrentVersion = (ushort)3u;
+    public static const ushort CurrentVersion = (ushort)4u;
     public static const uint HeaderLength = 20u;
     public static const uint MaximumPayloadLength = 67108864u;
 

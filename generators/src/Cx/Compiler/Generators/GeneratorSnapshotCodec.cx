@@ -14,9 +14,10 @@ public static class GeneratorSnapshotCodec {
         var annotations = ReadAnnotationArray(reader);
         var types = ReadTypeArray(reader);
         var closedGenericRequests = ReadClosedGenericArray(reader);
+        var closedGenericMethodRequests = ReadClosedGenericMethodArray(reader);
         reader.EnsureEnd();
         return new GeneratorInputSnapshot(projectName, syntax, annotations,
-            types, closedGenericRequests);
+            types, closedGenericRequests, closedGenericMethodRequests);
     }
 
     private static SyntaxCandidate[] ReadSyntaxArray(GeneratorPayloadReader reader) {
@@ -139,6 +140,25 @@ public static class GeneratorSnapshotCodec {
             var location = ReadLocation(reader);
             values[index] = new ClosedGenericRequest(definitionIdentity,
                 closedIdentity, ownerModule, typeArguments, location);
+        }
+        return values;
+    }
+
+    private static ClosedGenericMethodRequest[] ReadClosedGenericMethodArray(
+        GeneratorPayloadReader reader) {
+        var count = reader.ReadCount(MaximumCollectionLength, "closed generic method request count");
+        var values = new ClosedGenericMethodRequest[count];
+        for (uint index = 0u; index < count; index += 1u) {
+            var definitionIdentity = reader.ReadString();
+            var closedIdentity = reader.ReadString();
+            var containingTypeIdentity = reader.ReadString();
+            var definingModule = reader.ReadString();
+            var ownerModule = reader.ReadString();
+            var typeArguments = ReadStringArray(reader);
+            var location = ReadLocation(reader);
+            values[index] = new ClosedGenericMethodRequest(definitionIdentity,
+                closedIdentity, containingTypeIdentity, definingModule, ownerModule,
+                typeArguments, location);
         }
         return values;
     }

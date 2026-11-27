@@ -187,6 +187,40 @@ public static class GeneratorSnapshotBuilder
             .OrderBy(request => request.ClosedIdentity, StringComparer.Ordinal)
             .ToArray();
 
+        var genericMethodRequests = project.GenericFunctionInstances
+            .Where(instance => instance.SpecializationName is not null &&
+                instance.Declaration is { GenericTypeNames.Length: > 0 } declaration &&
+                declaration.GenericTypeNames.All(instance.GenericTypeArguments.ContainsKey))
+            .Select(instance =>
+            {
+                var declaration = instance.Declaration!;
+                var definingModule = declaration.ParentClassDeclaration?.ProjectName ??
+                    instance.ModuleName;
+                var parentIdentity = declaration.ParentClassDeclaration is { } parent
+                    ? GetTypeDefinitionIdentity(definingModule, parent)
+                    : null;
+                var definitionIdentity = GetDeclarationIdentity(
+                    definingModule, declaration, parentIdentity);
+                var typeArguments = declaration.GenericTypeNames
+                    .Select(name => GetTypeIdentity(instance.GenericTypeArguments[name]))
+                    .ToArray();
+                var location = declaration.SourceSpan is { } span
+                    ? ToLocation(span, root)
+                    : EmptyLocation;
+                return new GeneratorClosedGenericMethodSnapshot(
+                    definitionIdentity,
+                    instance.SpecializationName!,
+                    instance.ClosedContainingType?.ConstructedIdentity?.CanonicalName ?? string.Empty,
+                    definingModule,
+                    project.Name,
+                    Freeze(typeArguments),
+                    location);
+            })
+            .OrderBy(request => request.DefiningModule, StringComparer.Ordinal)
+            .ThenBy(request => request.DefinitionIdentity, StringComparer.Ordinal)
+            .ThenBy(request => request.ClosedIdentity, StringComparer.Ordinal)
+            .ToArray();
+
         return new GeneratorInputSnapshot(
             project.Name,
             Freeze(syntax.OrderBy(item => item.Identity, StringComparer.Ordinal)
@@ -201,7 +235,8 @@ public static class GeneratorSnapshotBuilder
                 .ThenBy(item => item.Location.StartColumn)
                 .ToArray()),
             Freeze(types.OrderBy(item => item.Identity, StringComparer.Ordinal).ToArray()),
-            Freeze(genericRequests));
+            Freeze(genericRequests),
+            Freeze(genericMethodRequests));
     }
 
     private static GeneratorMemberSnapshot? CreateMemberSnapshot(

@@ -24,7 +24,7 @@ public sealed record GeneratorProtocolFrame(
 /// <summary>Checked length-prefixed framing for the out-of-process generator protocol.</summary>
 public static class GeneratorProtocol
 {
-    public const ushort CurrentVersion = 3;
+    public const ushort CurrentVersion = 4;
     public const int HeaderLength = 20;
     public const int MaximumPayloadLength = 64 * 1024 * 1024;
     private static ReadOnlySpan<byte> Magic => "CXGN"u8;

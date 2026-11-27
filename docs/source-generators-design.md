@@ -6,8 +6,9 @@ annotation targets and constant arguments, a versioned frame protocol, declared
 additional files, generated sources, and diagnostics.
 
 Executable workers use the direct snapshot-based `ICxGenerator` contract and
-the CX SDK worker runtime. Snapshot protocol version 3 includes base-type
-identities, generic and concept constraints, and abstract/final modifiers.
+the CX SDK worker runtime. Snapshot protocol version 4 includes base-type
+identities, generic and concept constraints, abstract/final modifiers, and
+closed generic method request records.
 Referenced-project snapshots expose public contracts and omit referenced
 source text. Payload codecs use strict UTF-8 and bounded framing.
 
@@ -77,7 +78,9 @@ The generator pipeline is additive and runs once per target project node:
    service. Do not make library generators scan bound expression trees or C
    output. A request has a canonical type/method identity, closed type
    arguments, source location, and owning module. Open generic contracts remain
-   definitions unless a generator explicitly diagnoses or requests them.
+   definitions unless a generator explicitly diagnoses or requests them. The
+   configured-worker snapshot currently binds declarations only, so it still
+   lacks method-call-derived requests; this discovery stage is not complete.
 4. Run every generator against the same immutable snapshot. A generator cannot
    inspect another generator's output in this pass. It can emit declarations
    that refer to another known generated contract; ordinary final binding
@@ -131,6 +134,16 @@ The SDK provides immutable descriptors for:
   generator;
 - declared additional text files with normalized identity and content hash;
 - closed-generic generation requests with stable owner and use-site identity.
+
+The snapshot protocol now also carries closed generic method requests. Each
+request records the generic method definition, closed specialization identity,
+closed containing type when present, defining module, requesting owner module,
+ordered method type arguments, and declaration provenance. This lets generator
+SDK clients distinguish where an implementation is declared from which project
+owns its specialization. Current generator snapshot creation still binds
+declarations only, so body-discovered requests are available to the snapshot
+builder after full semantic binding but are not yet populated in configured
+generator runs; request discovery in that earlier phase remains open.
 
 No AST object identity, mutable symbol, native pointer, C# object, or instantiated
 annotation crosses the SDK boundary.
@@ -258,10 +271,14 @@ canonical closed identity and owner module.
 
 ## Current implementation limits
 
-The current executable entry point is the direct `ICxGenerator` path.
-Incremental provider execution, source-distributed worker builds, output
-manifests, incremental caches, package resolution, editor integration, and
-pipeline-level cancellation are not implemented by that path.
+The executable entry point supports CX-authored `ICxGenerator` workers through
+the CX SDK protocol runner, and the compiler persists a versioned ownership
+manifest for generated files. A compiler integration test builds the worker,
+consumes its output across a project reference, removes the worker, and verifies
+that cleanup deletes only the manifest-owned source. Incremental provider
+execution, source-distributed worker builds, incremental caches, package
+resolution, editor integration, and pipeline-level cancellation are not
+implemented by this path.
 
 Generator output still passes ordinary binding, access checks, lifetime and
 type-safety checks, lowering, and native generation. Configuring a worker does

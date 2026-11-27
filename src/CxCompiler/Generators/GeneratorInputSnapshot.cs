@@ -5,7 +5,8 @@ public sealed record GeneratorInputSnapshot(
     IReadOnlyList<GeneratorSyntaxSnapshot> SyntaxCandidates,
     IReadOnlyList<GeneratorAnnotationSnapshot> Annotations,
     IReadOnlyList<GeneratorTypeSnapshot> Types,
-    IReadOnlyList<GeneratorClosedGenericSnapshot> ClosedGenericRequests);
+    IReadOnlyList<GeneratorClosedGenericSnapshot> ClosedGenericRequests,
+    IReadOnlyList<GeneratorClosedGenericMethodSnapshot> ClosedGenericMethodRequests);
 
 public sealed record GeneratorLocationSnapshot(
     string Path,
@@ -73,6 +74,15 @@ public sealed record GeneratorParameterSnapshot(
 public sealed record GeneratorClosedGenericSnapshot(
     string DefinitionIdentity,
     string ClosedIdentity,
+    string OwnerModule,
+    IReadOnlyList<string> TypeArguments,
+    GeneratorLocationSnapshot Location);
+
+public sealed record GeneratorClosedGenericMethodSnapshot(
+    string DefinitionIdentity,
+    string ClosedIdentity,
+    string ContainingTypeIdentity,
+    string DefiningModule,
     string OwnerModule,
     IReadOnlyList<string> TypeArguments,
     GeneratorLocationSnapshot Location);

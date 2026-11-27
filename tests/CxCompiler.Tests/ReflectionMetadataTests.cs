@@ -547,6 +547,31 @@ public sealed class ReflectionMetadataTests
     }
 
     [Fact]
+    public void ClosedGenericReflectionInvokerUsesUnqualifiedReferenceAbiForConstParameter()
+    {
+        var source = Generate("""
+            import System;
+            public class Item {}
+            public class Sink<T> {
+                public constructor() {}
+                public void Set(T value) {}
+            }
+            public class Client {
+                public TypeInfo GetTypeInfo() {
+                    Sink<const Item> sink = new Sink<const Item>();
+                    return sink.Type;
+                }
+            }
+            """);
+
+        Assert.Contains("___reflection_invoke_", source);
+        Assert.Contains(
+            "(struct unnamed_Item*)__arguments[0]", source);
+        Assert.DoesNotContain(
+            "(const struct unnamed_Item*)__arguments[0]", source);
+    }
+
+    [Fact]
     public void BindsObjectTypeAndDynamicConstructionMethod()
     {
         var source = Generate("""

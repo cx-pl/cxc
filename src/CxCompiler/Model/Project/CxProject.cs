@@ -155,4 +155,5 @@ public class CxPackageSection
     public string Root { get; set; } = ".";
     public List<string> Sources { get; set; } = [];
     public List<string> Binary { get; set; } = [];
+    public List<string> Dependencies { get; set; } = [];
 }

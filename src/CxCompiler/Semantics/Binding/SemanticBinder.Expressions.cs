@@ -627,6 +627,12 @@ public sealed partial class SemanticBinder
                 throw new CompilationErrorException("wchar constants must be between 0 and 0xFFFF.", cast.SourceSpan);
             return cast.TargetType;
         }
+        var sourceEnum = unwrappedSource is NamedType { ClassType: ClassType.Enum };
+        var targetEnum = unwrappedTarget is NamedType { ClassType: ClassType.Enum };
+        var sourceNumeric = unwrappedSource is IntTypeBase or CharType;
+        var targetNumeric = unwrappedTarget is IntTypeBase or CharType;
+        if (sourceEnum && (targetNumeric || targetEnum) || targetEnum && sourceNumeric)
+            return cast.TargetType;
         if (unwrappedSource is PtrType && unwrappedTarget is PtrType)
         {
             RequireUnsafe(function, cast.SourceSpan);

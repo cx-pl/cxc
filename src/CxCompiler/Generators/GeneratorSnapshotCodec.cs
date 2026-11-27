@@ -20,6 +20,7 @@ public static class GeneratorSnapshotCodec
         WriteArray(writer, snapshot.Annotations, WriteAnnotation);
         WriteArray(writer, snapshot.Types, WriteType);
         WriteArray(writer, snapshot.ClosedGenericRequests, WriteClosedGeneric);
+        WriteArray(writer, snapshot.ClosedGenericMethodRequests, WriteClosedGenericMethod);
         writer.Flush();
         return stream.ToArray();
     }
@@ -34,13 +35,15 @@ public static class GeneratorSnapshotCodec
         var annotations = reader.ReadArray(reader.ReadAnnotation);
         var types = reader.ReadArray(reader.ReadType);
         var genericRequests = reader.ReadArray(reader.ReadClosedGeneric);
+        var genericMethodRequests = reader.ReadArray(reader.ReadClosedGenericMethod);
         reader.EnsureEnd();
         return new GeneratorInputSnapshot(
             projectName,
             Array.AsReadOnly(syntax),
             Array.AsReadOnly(annotations),
             Array.AsReadOnly(types),
-            Array.AsReadOnly(genericRequests));
+            Array.AsReadOnly(genericRequests),
+            Array.AsReadOnly(genericMethodRequests));
     }
 
     private static void WriteSyntax(BinaryWriter writer, GeneratorSyntaxSnapshot item)
@@ -117,6 +120,18 @@ public static class GeneratorSnapshotCodec
     {
         WriteString(writer, item.DefinitionIdentity);
         WriteString(writer, item.ClosedIdentity);
+        WriteString(writer, item.OwnerModule);
+        WriteArray(writer, item.TypeArguments, WriteString);
+        WriteLocation(writer, item.Location);
+    }
+
+    private static void WriteClosedGenericMethod(
+        BinaryWriter writer, GeneratorClosedGenericMethodSnapshot item)
+    {
+        WriteString(writer, item.DefinitionIdentity);
+        WriteString(writer, item.ClosedIdentity);
+        WriteString(writer, item.ContainingTypeIdentity);
+        WriteString(writer, item.DefiningModule);
         WriteString(writer, item.OwnerModule);
         WriteArray(writer, item.TypeArguments, WriteString);
         WriteLocation(writer, item.Location);
@@ -265,6 +280,10 @@ public static class GeneratorSnapshotCodec
 
         public GeneratorClosedGenericSnapshot ReadClosedGeneric() => new(
             ReadString(), ReadString(), ReadString(), Array.AsReadOnly(ReadArray(ReadString)), ReadLocation());
+
+        public GeneratorClosedGenericMethodSnapshot ReadClosedGenericMethod() => new(
+            ReadString(), ReadString(), ReadString(), ReadString(), ReadString(),
+            Array.AsReadOnly(ReadArray(ReadString)), ReadLocation());
 
         private GeneratorLocationSnapshot ReadLocation() => new(
             ReadString(), ReadInt32(), ReadInt32(), ReadInt32(), ReadInt32());

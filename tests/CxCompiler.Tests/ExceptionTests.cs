@@ -46,10 +46,41 @@ public sealed class ExceptionTests
             "cxcore_System_Exception_Matches(cx_exception_current(), cxcore_System_Exception___typeinfo)",
             generatedSource);
         Assert.Contains("CX_RETHROW();", generatedSource);
+        Assert.Contains("cx_exception_suspend(&__cx_finally_exception_", generatedSource);
+        Assert.Contains("cx_exception_restore_if_clear(&__cx_finally_exception_", generatedSource);
+        Assert.Contains("cx_exception_suspend(&__cx_catch_exception_", generatedSource);
+        Assert.Contains("cx_exception_restore_if_clear(&__cx_catch_exception_", generatedSource);
         Assert.Contains("cx_int completed = 1;", generatedSource);
         Assert.True(
             generatedSource.IndexOf("CX_RETHROW();", StringComparison.Ordinal) <
             generatedSource.IndexOf("cx_exception_clear();", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void FinallyRethrowRestoresTheExceptionSuspendedForCleanup()
+    {
+        const string source = """
+            import System;
+
+            void Main() {
+                try {
+                    throw new Exception();
+                }
+                catch (Exception exception) {
+                    try { }
+                    finally { throw; }
+                }
+            }
+            """;
+
+        var generatedSource = GenerateSource(source);
+
+        Assert.Contains(
+            "cx_exception_suspend(&__cx_finally_exception_",
+            generatedSource);
+        Assert.Contains(
+            "cx_exception_restore_if_clear(&__cx_finally_exception_",
+            generatedSource);
     }
 
     [Theory]

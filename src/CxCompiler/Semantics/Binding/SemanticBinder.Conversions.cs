@@ -477,6 +477,12 @@ public sealed partial class SemanticBinder
                     (leftPointer.Pointee is ConstType) == (rightPointer.Pointee is ConstType) &&
                     IsType(leftPointer.Pointee, rightPointer.Pointee);
 
+        if (left is NullableType leftNullable)
+            return right is NullableType rightNullable &&
+                IsType(leftNullable.UnderlyingType, rightNullable.UnderlyingType);
+        if (right is NullableType)
+            return false;
+
         if (ArrayType.TryGetElementType(left, out var leftArrayElement) &&
             ArrayType.TryGetElementType(right, out var rightArrayElement))
         {

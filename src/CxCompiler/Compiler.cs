@@ -11,11 +11,14 @@ using System.Text.RegularExpressions;
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
 using System.Diagnostics;
+using System.Text.Json;
 
 namespace CxCompiler;
 
 public class Compiler
 {
+    private sealed record GeneratedOutputManifest(int Version, string[] Files);
+
     public const string Usage = """
         Usage: cxc [options] <file.cx|project.cxproj>
 
@@ -28,6 +31,7 @@ public class Compiler
           --configuration NAME      Build configuration: Debug or Release (default: Release)
           --cxcore-dir DIR          Path to a cxcore source checkout for --compile
           -v, --verbosity LEVEL     quiet, normal, or verbose (default: normal)
+          --profile-generators      Report generator snapshot, worker, and output timings
           --diagnostics-format FMT  text or json (default: text)
           --version, -V             Show compiler version
           -h, --help                Show this help
@@ -40,6 +44,7 @@ public class Compiler
         string Configuration,
         bool Build,
         string Verbosity,
+        bool ProfileGenerators,
         string DiagnosticsFormat,
         HashSet<string> Symbols,
         List<string> Inputs);
@@ -53,6 +58,7 @@ public class Compiler
     {
         var options = ParseOptions(args);
         _verbosity = options.Verbosity;
+        _profileGenerators = options.ProfileGenerators;
         _diagnosticsFormat = options.DiagnosticsFormat;
         _outputDirectoryOverride = options.OutputDirectory;
         _moduleNameOverride = options.ModuleName;
@@ -104,6 +110,7 @@ public class Compiler
         string diagnosticsFormat = "text";
         var build = false;
         var emitOnly = false;
+        var profileGenerators = false;
         for (var index = 0; index < args.Length; index++)
         {
             var arg = args[index];
@@ -111,6 +118,7 @@ public class Compiler
                 throw new CommandLineException("Help must be requested by itself.");
             if (arg is "--compile") { build = true; continue; }
             if (arg is "--emit-only") { emitOnly = true; continue; }
+            if (arg is "--profile-generators") { profileGenerators = true; continue; }
             if (arg is "-o" or "--output-dir" or "--module-name" or "--cxcore-dir" or
                 "--configuration" or
                 "-v" or "--verbosity" or "--diagnostics-format")
@@ -183,10 +191,11 @@ public class Compiler
         if (cxCoreDirectory is not null && string.IsNullOrWhiteSpace(cxCoreDirectory))
             throw new CommandLineException("cxcore directory cannot be empty.");
         return new Options(outputDirectory, moduleName, cxCoreDirectory, configuration, build,
-            verbosity, diagnosticsFormat, symbols, sourceArguments);
+            verbosity, profileGenerators, diagnosticsFormat, symbols, sourceArguments);
     }
 
     private string _verbosity = "normal";
+    private bool _profileGenerators;
     private string _diagnosticsFormat = "text";
     private string? _outputDirectoryOverride;
     private string? _moduleNameOverride;
@@ -204,16 +213,35 @@ public class Compiler
     private void BuildIfRequested(string outputDirectory, string projectDirectory)
     {
         if (!_buildGeneratedCode) return;
-        var cxCoreDirectory = _cxCoreDirectory ?? Environment.GetEnvironmentVariable("CXCORE_SOURCE_DIR")
-            ?? FindSiblingCxCore(projectDirectory);
+        var configuredCxCoreDirectory = _cxCoreDirectory ??
+            Environment.GetEnvironmentVariable("CXCORE_SOURCE_DIR");
+        var cxCoreDirectory = configuredCxCoreDirectory ??
+            FindSiblingCxCore(projectDirectory);
+        if (configuredCxCoreDirectory is null &&
+            (!Directory.Exists(cxCoreDirectory) ||
+             !File.Exists(Path.Combine(cxCoreDirectory, "CMakeLists.txt"))))
+        {
+            cxCoreDirectory = FindRestoredCxCore(projectDirectory) ?? cxCoreDirectory;
+        }
         if (!Directory.Exists(cxCoreDirectory) || !File.Exists(Path.Combine(cxCoreDirectory, "CMakeLists.txt")))
             throw new CompilationErrorException(
-                "Native build requested, but cxcore was not found. Pass --cxcore-dir or set CXCORE_SOURCE_DIR.");
+                "Native build requested, but cxcore was not found. Restore the cxcore package, pass --cxcore-dir, or set CXCORE_SOURCE_DIR.");
 
         var buildDirectory = Path.Combine(outputDirectory, "build");
-        RunCMake(["-S", outputDirectory, "-B", buildDirectory,
-            $"-DCXCORE_SOURCE_DIR={Path.GetFullPath(cxCoreDirectory)}",
-            $"-DCMAKE_BUILD_TYPE={_buildConfiguration}"]);
+        var configureArguments = new List<string>
+        {
+            "-S", outputDirectory,
+            "-B", buildDirectory,
+        };
+        var generatorPlatform = ResolveCMakeGeneratorPlatform(_project?.Targets);
+        if (generatorPlatform is not null)
+        {
+            configureArguments.Add("-A");
+            configureArguments.Add(generatorPlatform);
+        }
+        configureArguments.Add($"-DCXCORE_SOURCE_DIR={Path.GetFullPath(cxCoreDirectory)}");
+        configureArguments.Add($"-DCMAKE_BUILD_TYPE={_buildConfiguration}");
+        RunCMake(configureArguments);
         RunCMake(["--build", buildDirectory, "--config", _buildConfiguration]);
 
         void RunCMake(IEnumerable<string> arguments)
@@ -242,6 +270,23 @@ public class Compiler
         }
     }
 
+    private static string? ResolveCMakeGeneratorPlatform(IReadOnlyCollection<string>? targets)
+    {
+        var generator = Environment.GetEnvironmentVariable("CMAKE_GENERATOR");
+        if (!string.IsNullOrWhiteSpace(generator) &&
+            !generator.StartsWith("Visual Studio", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+        if (targets is null || targets.Count != 1) return null;
+        return targets.Single() switch
+        {
+            "win-x86" => "Win32",
+            "win-x64" => "x64",
+            _ => null,
+        };
+    }
+
     private static string FindSiblingCxCore(string startDirectory)
     {
         var current = new DirectoryInfo(Path.GetFullPath(startDirectory));
@@ -252,6 +297,58 @@ public class Compiler
             current = current.Parent;
         }
         return Path.Combine(startDirectory, "cxcore");
+    }
+
+    private static string? FindRestoredCxCore(string projectDirectory)
+    {
+        var packageRoot = Path.GetFullPath(projectDirectory);
+        for (var current = new DirectoryInfo(packageRoot); current is not null;
+             current = current.Parent)
+        {
+            if (current.Name.Equals(".packages", StringComparison.OrdinalIgnoreCase))
+            {
+                packageRoot = current.Parent?.FullName ?? packageRoot;
+                break;
+            }
+        }
+
+        var lockPath = Path.Combine(packageRoot, "cxpm.lock");
+        if (!File.Exists(lockPath)) return null;
+        try
+        {
+            using var lockDocument = JsonDocument.Parse(File.ReadAllText(lockPath));
+            if (!lockDocument.RootElement.TryGetProperty("Packages", out var packages) ||
+                packages.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            foreach (var package in packages.EnumerateObject())
+            {
+                if (!package.Name.Equals("cxcore", StringComparison.OrdinalIgnoreCase) ||
+                    package.Value.ValueKind != JsonValueKind.Object ||
+                    !package.Value.TryGetProperty("Version", out var versionElement) ||
+                    versionElement.ValueKind != JsonValueKind.String)
+                {
+                    continue;
+                }
+
+                var version = versionElement.GetString();
+                if (version is null || !Regex.IsMatch(version, @"^[A-Za-z0-9][A-Za-z0-9.+-]*$"))
+                    return null;
+                var candidate = Path.Combine(packageRoot, ".packages", "cxcore",
+                    version, "source");
+                return File.Exists(Path.Combine(candidate, "CMakeLists.txt"))
+                    ? candidate
+                    : null;
+            }
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+
+        return null;
     }
 
     private void WriteDiagnostic(string severity, string message)
@@ -373,7 +470,11 @@ public class Compiler
             }
 
             active.Add(path);
-            var compiler = new Compiler { _preprocessorSymbols = new HashSet<string>(symbols, StringComparer.Ordinal) };
+            var compiler = new Compiler
+            {
+                _preprocessorSymbols = new HashSet<string>(symbols, StringComparer.Ordinal),
+                _profileGenerators = options.ProfileGenerators,
+            };
             if (string.Equals(path, rootPath, StringComparison.OrdinalIgnoreCase))
             {
                 compiler._moduleNameOverride = options.ModuleName;
@@ -382,6 +483,7 @@ public class Compiler
                 compiler._buildConfiguration = options.Configuration;
                 compiler._buildGeneratedCode = options.Build;
                 compiler._verbosity = options.Verbosity;
+                compiler._profileGenerators = options.ProfileGenerators;
                 compiler._diagnosticsFormat = options.DiagnosticsFormat;
             }
             compiler.CompileCxProjectFile(path);
@@ -850,9 +952,16 @@ public class Compiler
         string projectPath,
         IReadOnlyList<ProjectNode> externalNodes)
     {
-        if (project.Generators is null || project.Generators.Count == 0) return;
-
         var projectDirectory = Path.GetDirectoryName(Path.GetFullPath(projectPath))!;
+        var outputDirectory = Path.GetFullPath(Path.Combine(
+            ResolveOutputDirectory(projectDirectory), "generators"));
+        var currentOutputs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (project.Generators is null || project.Generators.Count == 0)
+        {
+            ReconcileGeneratedOutputManifest(outputDirectory, currentOutputs);
+            return;
+        }
+
         var generatorIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var generator in project.Generators)
         {
@@ -872,11 +981,25 @@ public class Compiler
                     $"Generator '{generator.Id}' arguments and additional_files must be lists.");
         }
 
+        var snapshotTimer = Stopwatch.StartNew();
         var snapshot = CreateGeneratorSnapshot(projectPath, externalNodes);
+        var snapshotCreationElapsed = snapshotTimer.Elapsed;
+        snapshotTimer.Restart();
         var snapshotPayload = GeneratorSnapshotCodec.Encode(snapshot);
-        var outputDirectory = Path.Combine(ResolveOutputDirectory(projectDirectory), "generators");
+        var snapshotEncodingElapsed = snapshotTimer.Elapsed;
+        if (_profileGenerators)
+        {
+            Console.WriteLine(
+                $"[generator profile] {project.Name}: snapshot={snapshotCreationElapsed}, " +
+                $"encode={snapshotEncodingElapsed}, types={snapshot.Types.Count}, " +
+                $"annotations={snapshot.Annotations.Count}, " +
+                $"closed-generic-requests={snapshot.ClosedGenericRequests.Count}, " +
+                $"closed-generic-method-requests={snapshot.ClosedGenericMethodRequests.Count}, " +
+                $"payload-bytes={snapshotPayload.Length}");
+        }
         foreach (var generator in project.Generators.OrderBy(item => item.Id, StringComparer.Ordinal))
         {
+            var generatorTimer = Stopwatch.StartNew();
             if (string.IsNullOrWhiteSpace(generator.Executable))
                 throw new CompilationErrorException(
                     $"Generator '{generator.Id}' requires an executable path.");
@@ -912,6 +1035,7 @@ public class Compiler
                 GeneratorMessageKind.Generate, requestId, []));
 
             GeneratorWorkerResult result;
+            var workerTimer = Stopwatch.StartNew();
             try
             {
                 result = GeneratorWorkerClient.RunAsync(startInfo, frames,
@@ -919,9 +1043,14 @@ public class Compiler
             }
             catch (GeneratorWorkerException exception)
             {
+                if (_profileGenerators)
+                    Console.WriteLine(
+                        $"[generator profile] {project.Name}/{generator.Id}: " +
+                        $"worker failed after {workerTimer.Elapsed}; outputs=unavailable");
                 throw new CompilationErrorException(
                     $"Generator '{generator.Id}' failed: {exception.Message}");
             }
+            var workerElapsed = workerTimer.Elapsed;
 
             var sources = new List<GeneratorSourceOutput>();
             var hints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -953,21 +1082,191 @@ public class Compiler
                     $"Generator '{generator.Id}' reported errors; generated output was not accepted.");
 
             var ownedDirectory = Path.GetFullPath(Path.Combine(outputDirectory, generator.Id));
+            var generatedSources = new List<(string Path, string Source)>();
+            long generatedSourceBytes = 0;
             Directory.CreateDirectory(ownedDirectory);
             foreach (var source in sources.OrderBy(item => item.HintName, StringComparer.Ordinal))
             {
-                if (System.Text.Encoding.UTF8.GetByteCount(source.Source) > GeneratorProtocol.MaximumPayloadLength)
+                var sourceBytes = System.Text.Encoding.UTF8.GetByteCount(source.Source);
+                if (sourceBytes > GeneratorProtocol.MaximumPayloadLength)
                     throw new CompilationErrorException(
                         $"Generator '{generator.Id}' source '{source.HintName}' exceeds the 64 MiB limit.");
+                generatedSourceBytes = checked(generatedSourceBytes + sourceBytes);
                 var generatedPath = Path.GetFullPath(Path.Combine(ownedDirectory,
                     source.HintName.Replace('/', Path.DirectorySeparatorChar)));
                 if (!IsPathWithin(ownedDirectory, generatedPath))
                     throw new CompilationErrorException(
                         $"Generator '{generator.Id}' emitted a path outside its owned output directory.");
-                Directory.CreateDirectory(Path.GetDirectoryName(generatedPath)!);
-                File.WriteAllText(generatedPath, source.Source, new System.Text.UTF8Encoding(false, true));
-                CompileCxSourceFile(generatedPath);
+                EnsureNoReparsePointPath(outputDirectory, generatedPath);
+                var relativePath = Path.GetRelativePath(outputDirectory, generatedPath)
+                    .Replace('\\', '/');
+                currentOutputs.Add(relativePath);
+                generatedSources.Add((generatedPath, source.Source));
             }
+            RecordGeneratedOutputOwnership(outputDirectory, currentOutputs);
+            foreach (var generated in generatedSources)
+            {
+                EnsureNoReparsePointPath(outputDirectory, generated.Path);
+                Directory.CreateDirectory(Path.GetDirectoryName(generated.Path)!);
+                File.WriteAllText(generated.Path, generated.Source,
+                    new System.Text.UTF8Encoding(false, true));
+                CompileCxSourceFile(generated.Path);
+            }
+            if (_profileGenerators)
+            {
+                var totalElapsed = generatorTimer.Elapsed;
+                Console.WriteLine(
+                    $"[generator profile] {project.Name}/{generator.Id}: " +
+                    $"worker={workerElapsed}, post-worker={totalElapsed - workerElapsed}, " +
+                    $"total={totalElapsed}, outputs={sources.Count}, " +
+                    $"source-bytes={generatedSourceBytes}");
+            }
+        }
+
+        ReconcileGeneratedOutputManifest(outputDirectory, currentOutputs);
+    }
+
+    private static void RecordGeneratedOutputOwnership(
+        string outputDirectory,
+        IReadOnlySet<string> currentOutputs)
+    {
+        if (currentOutputs.Count == 0) return;
+        var manifestPath = Path.Combine(outputDirectory, "manifest.json");
+        if (Directory.Exists(outputDirectory) &&
+            (File.GetAttributes(outputDirectory) & FileAttributes.ReparsePoint) != 0)
+            throw new CompilationErrorException(
+                "The generated-output directory cannot be a symbolic link or reparse point.");
+        Directory.CreateDirectory(outputDirectory);
+        if (File.Exists(manifestPath) &&
+            (File.GetAttributes(manifestPath) & FileAttributes.ReparsePoint) != 0)
+            throw new CompilationErrorException(
+                "The generated-output manifest cannot be a symbolic link or reparse point.");
+
+        var union = ReadGeneratedOutputManifest(outputDirectory, manifestPath);
+        union.UnionWith(currentOutputs);
+        WriteGeneratedOutputManifest(outputDirectory, manifestPath, union);
+    }
+
+    private static void ReconcileGeneratedOutputManifest(
+        string outputDirectory,
+        IReadOnlySet<string> currentOutputs)
+    {
+        var manifestPath = Path.Combine(outputDirectory, "manifest.json");
+        if (!File.Exists(manifestPath) && !Directory.Exists(outputDirectory)) return;
+        if (Directory.Exists(outputDirectory) &&
+            (File.GetAttributes(outputDirectory) & FileAttributes.ReparsePoint) != 0)
+            throw new CompilationErrorException(
+                "The generated-output directory cannot be a symbolic link or reparse point.");
+        Directory.CreateDirectory(outputDirectory);
+        if (File.Exists(manifestPath) &&
+            (File.GetAttributes(manifestPath) & FileAttributes.ReparsePoint) != 0)
+            throw new CompilationErrorException(
+                "The generated-output manifest cannot be a symbolic link or reparse point.");
+
+        var previousOutputs = ReadGeneratedOutputManifest(outputDirectory, manifestPath);
+        var union = new HashSet<string>(previousOutputs, StringComparer.OrdinalIgnoreCase);
+        union.UnionWith(currentOutputs);
+
+        // Keep ownership of both generations recorded until stale files have
+        // been removed. If cleanup is interrupted, the next build can retry it.
+        WriteGeneratedOutputManifest(outputDirectory, manifestPath, union);
+        foreach (var relativePath in previousOutputs.Except(currentOutputs,
+            StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal))
+        {
+            var fullPath = GetOwnedGeneratedPath(outputDirectory, relativePath);
+            EnsureNoReparsePointPath(outputDirectory, fullPath);
+            if (File.Exists(fullPath)) File.Delete(fullPath);
+            else if (Directory.Exists(fullPath))
+                throw new CompilationErrorException(
+                    $"Generated-output manifest entry '{relativePath}' names a directory.");
+        }
+        WriteGeneratedOutputManifest(outputDirectory, manifestPath, currentOutputs);
+    }
+
+    private static HashSet<string> ReadGeneratedOutputManifest(
+        string outputDirectory,
+        string manifestPath)
+    {
+        var outputs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!File.Exists(manifestPath)) return outputs;
+
+        GeneratedOutputManifest manifest;
+        try
+        {
+            manifest = JsonSerializer.Deserialize<GeneratedOutputManifest>(
+                File.ReadAllText(manifestPath)) ?? throw new JsonException("Manifest is empty.");
+        }
+        catch (Exception exception) when (exception is IOException or JsonException or
+            UnauthorizedAccessException)
+        {
+            throw new CompilationErrorException(
+                $"Unable to read generated-output manifest '{manifestPath}': {exception.Message}");
+        }
+        if (manifest.Version != 1 || manifest.Files is null)
+            throw new CompilationErrorException(
+                $"Generated-output manifest '{manifestPath}' has an unsupported schema.");
+
+        foreach (var relativePath in manifest.Files)
+        {
+            if (string.IsNullOrWhiteSpace(relativePath) ||
+                relativePath.Contains('\\') || Path.IsPathRooted(relativePath) ||
+                relativePath.Split('/').Any(segment => segment is "" or "." or ".."))
+                throw new CompilationErrorException(
+                    $"Generated-output manifest '{manifestPath}' contains an invalid path.");
+            var fullPath = GetOwnedGeneratedPath(outputDirectory, relativePath);
+            if (!IsPathWithin(outputDirectory, fullPath) || !outputs.Add(relativePath))
+                throw new CompilationErrorException(
+                    $"Generated-output manifest '{manifestPath}' contains a duplicate or escaping path.");
+        }
+        return outputs;
+    }
+
+    private static string GetOwnedGeneratedPath(string outputDirectory, string relativePath) =>
+        Path.GetFullPath(Path.Combine(outputDirectory,
+            relativePath.Replace('/', Path.DirectorySeparatorChar)));
+
+    private static void WriteGeneratedOutputManifest(
+        string outputDirectory,
+        string manifestPath,
+        IEnumerable<string> files)
+    {
+        var temporaryPath = manifestPath + ".tmp-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            var manifest = new GeneratedOutputManifest(1,
+                files.Order(StringComparer.Ordinal).ToArray());
+            File.WriteAllText(temporaryPath, JsonSerializer.Serialize(manifest),
+                new System.Text.UTF8Encoding(false));
+            File.Move(temporaryPath, manifestPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
+        }
+    }
+
+    private static void EnsureNoReparsePointPath(string rootDirectory, string path)
+    {
+        var root = Path.GetFullPath(rootDirectory);
+        var fullPath = Path.GetFullPath(path);
+        if (!IsPathWithin(root, fullPath))
+            throw new CompilationErrorException(
+                $"Generated path '{fullPath}' escapes its owned output directory.");
+        if (Directory.Exists(root) &&
+            (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+            throw new CompilationErrorException(
+                $"Generated path root '{root}' cannot be a symbolic link or reparse point.");
+
+        var relative = Path.GetRelativePath(root, fullPath);
+        var current = root;
+        foreach (var segment in relative.Split(Path.DirectorySeparatorChar,
+            StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, segment);
+            if (!File.Exists(current) && !Directory.Exists(current)) continue;
+            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                throw new CompilationErrorException(
+                    $"Generated path '{current}' cannot traverse a symbolic link or reparse point.");
         }
     }
 

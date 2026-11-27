@@ -594,6 +594,136 @@ public sealed class CCodeOutputGeneratorTests
     }
 
     [Fact]
+    public void RoutesNullableValueArraySetThroughNullableStorage()
+    {
+        var project = CxProject.CreateDefaultApplicationProject("cxcore");
+        project.AddCompilationContext(CompilerTestHelper.Parse("""
+            namespace System.Collections;
+            public final class Array<T> {
+                public T Get(uint index) const { return this[index]; }
+                public void Set(uint index, T value) { this[index] = value; }
+            }
+            """));
+        project.AddCompilationContext(CompilerTestHelper.Parse("""
+            public void Store(System.Collections.Array<int?> values) {
+                values.Set(0u, 42);
+            }
+            public int? Load(System.Collections.Array<int?> values) {
+                return values.Get(0u);
+            }
+            """));
+        new SemanticBinder().Bind(project);
+        var outputDirectory = Path.Combine(
+            Path.GetTempPath(),
+            $"cxc-array-set-nullable-{Guid.NewGuid():N}");
+
+        string generatedSource;
+        try
+        {
+            Directory.CreateDirectory(outputDirectory);
+            CCodeOutputGenerator.GenerateOutput(
+                project,
+                Path.Combine(outputDirectory, "ArraySetNullable.cx"));
+            generatedSource = File.ReadAllText(
+                Path.Combine(outputDirectory, "cxcore.c"));
+        }
+        finally
+        {
+            if (Directory.Exists(outputDirectory))
+            {
+                Directory.Delete(outputDirectory, recursive: true);
+            }
+        }
+
+        var nullableStore = generatedSource.Split('\n').Single(line =>
+            line.Contains("cx_array_at_checked(", StringComparison.Ordinal) &&
+            line.Contains("cxcore_System_Nullable_CreateTypedValueStorage(",
+                StringComparison.Ordinal));
+        Assert.Contains("sizeof(struct cxcore_System_Nullable)", nullableStore);
+        var nullableAccesses = generatedSource.Split('\n').Where(line =>
+            line.Contains("cx_array_at_checked(((struct cxcore_System_Collections_Array*)(values))",
+                StringComparison.Ordinal)).ToArray();
+        Assert.Equal(2, nullableAccesses.Length);
+        Assert.All(nullableAccesses, line => Assert.Contains(
+            "sizeof(struct cxcore_System_Nullable)", line));
+    }
+
+    [Fact]
+    public void CastsGenericTaskArrayResultsForRuntimeArrayAccess()
+    {
+        var project = CxProject.CreateDefaultApplicationProject("cxcore");
+        project.AddCompilationContext(CompilerTestHelper.Parse("""
+            namespace System.Collections;
+            public final class Array<T> {
+                public T Get(uint index) const { return this[index]; }
+            }
+            """));
+        project.AddCompilationContext(CompilerTestHelper.Parse("""
+            namespace System.Threading.Tasks;
+            public final class Task<T> {
+                private T _result;
+                public T GetResult() const { return _result; }
+            }
+            """));
+        project.AddCompilationContext(CompilerTestHelper.Parse("""
+            public int Read(System.Threading.Tasks.Task<System.Collections.Array<int>> pending) {
+                System.Collections.Array<int> values = pending.GetResult();
+                return values.Get(0u);
+            }
+            """));
+        new SemanticBinder().Bind(project);
+        var outputDirectory = Path.Combine(
+            Path.GetTempPath(),
+            $"cxc-array-task-result-{Guid.NewGuid():N}");
+
+        string generatedSource;
+        try
+        {
+            Directory.CreateDirectory(outputDirectory);
+            CCodeOutputGenerator.GenerateOutput(
+                project,
+                Path.Combine(outputDirectory, "ArrayTaskResult.cx"));
+            generatedSource = File.ReadAllText(
+                Path.Combine(outputDirectory, "cxcore.c"));
+        }
+        finally
+        {
+            if (Directory.Exists(outputDirectory))
+            {
+                Directory.Delete(outputDirectory, recursive: true);
+            }
+        }
+
+        Assert.Contains(
+            "cx_array_at_checked(((struct cxcore_System_Collections_Array*)(values))",
+            generatedSource);
+    }
+
+    [Fact]
+    public void DropsTopLevelConstFromGenericNullableStructReturns()
+    {
+        var project = CxProject.CreateDefaultApplicationProject("nullable_return");
+        project.AddCompilationContext(CompilerTestHelper.Parse("""
+            public class Box<T> {
+                private T _value;
+                public constructor(T value) { _value = value; }
+                public T Get() const { return _value; }
+            }
+            public class Node { public constructor() {} }
+            public int Read(const Box<Node?> box) {
+                Node? value = box.Get();
+                return value == null ? 0 : 1;
+            }
+            """));
+        new SemanticBinder().Bind(project);
+        var generatedSource = GenerateProjectSource(project, "nullable_return.c");
+
+        Assert.Contains("struct cxcore_System_Nullable cx_generic_", generatedSource);
+        Assert.DoesNotContain(
+            "const struct cxcore_System_Nullable cx_generic_", generatedSource);
+    }
+
+    [Fact]
     public void RoutesErasedGenericArrayStoresThroughRuntimeLifetimeCheck()
     {
         var generatedSource = GenerateSource("""
@@ -837,6 +967,24 @@ public sealed class CCodeOutputGeneratorTests
             line.Contains("stored", StringComparison.Ordinal));
         Assert.DoesNotContain(
             "unnamed_Box_Value___set(((struct unnamed_Box*)", generatedSource);
+    }
+
+    [Fact]
+    public void CastsClosedGenericReceiverForOpenPropertyAccessor()
+    {
+        var generatedSource = GenerateSource("""
+            public class Box<T> {
+                private uint _count;
+                public uint Count { const get { return _count; } }
+            }
+            public uint ReadCount(const Box<int> box) {
+                return box.Count;
+            }
+            """);
+
+        Assert.Contains(
+            "unnamed_Box_Count___const_get(((const struct unnamed_Box*)(box)))",
+            generatedSource);
     }
 
     [Fact]
@@ -1266,6 +1414,9 @@ public sealed class CCodeOutputGeneratorTests
         Assert.Contains("int wmain(int argc, wchar_t **argv)", generatedSource);
         Assert.Contains("int main(int argc, char **argv)", generatedSource);
         Assert.Contains("cx_array_new(__cx_argument_count", generatedSource);
+        Assert.Contains(
+            "extern void cxcore_System_String___constructor__2(struct cxcore_System_String* value, cx_uint length, cx_ptr data);",
+            generatedSource);
         Assert.Contains("cxcore_System_String___constructor__2", generatedSource);
         Assert.Contains(
             "cx_gc_store_reference((cx_ptr*)cx_array_at(__cx_arguments, (cx_uint)(__cx_index - 1), (cx_uint)sizeof(struct cxcore_System_String*)), (cx_ptr)__cx_argument)",
@@ -1375,6 +1526,41 @@ public sealed class CCodeOutputGeneratorTests
         Assert.Contains("__cx_delegate_invoke_CX_FN_", generatedSource);
         Assert.Contains("__cx_delegate_equal_CX_FN_", generatedSource);
         Assert.Contains("__cx_delegate_is_null_CX_FN_", generatedSource);
+    }
+
+    [Fact]
+    public void DeclaresStaticFieldMethodGroupAdaptersBeforeModuleInitialization()
+    {
+        const string source = """
+            public static class MethodGroupInitializer {
+                private static bool _registered = Store(Create);
+
+                private static bool Store(delegate(int) => int factory) {
+                    return factory(1) == 1;
+                }
+
+                private static int Create(int value) {
+                    return value;
+                }
+            }
+            """;
+
+        var generatedSource = GenerateSource(source);
+        var adapter = Assert.Single(Regex.Matches(
+                generatedSource,
+                @"static cx_int (__cx_function_adapter_[A-F0-9]+)\(void \*__cx_environment, cx_int __cx_arg_0\);")
+            .Select(match => match.Groups[1].Value));
+        var moduleInitializerMatch = Regex.Match(generatedSource,
+            @"void CX_[A-Z0-9]+_API __cx_module_init_[A-Z0-9]+\(void\)");
+        var moduleInitializer = moduleInitializerMatch.Index;
+        var adapterDeclaration = generatedSource.IndexOf(
+            $"static cx_int {adapter}(", StringComparison.Ordinal);
+        var adapterDefinition = generatedSource.IndexOf(
+            $"static cx_int {adapter}(", adapterDeclaration + 1, StringComparison.Ordinal);
+
+        Assert.True(adapterDeclaration >= 0 && adapterDeclaration < moduleInitializer);
+        Assert.True(adapterDefinition > moduleInitializer);
+        Assert.Contains($".__function = &{adapter}", generatedSource);
     }
 
     [Fact]
@@ -2019,6 +2205,29 @@ public sealed class CCodeOutputGeneratorTests
     private static string GenerateSource(string source)
     {
         return GenerateOutput(source, "unnamed.c");
+    }
+
+    private static string GenerateProjectSource(CxProject project, string outputFileName)
+    {
+        var outputDirectory = Path.Combine(
+            Path.GetTempPath(),
+            $"cxc-tests-{Guid.NewGuid():N}");
+
+        try
+        {
+            Directory.CreateDirectory(outputDirectory);
+            CCodeOutputGenerator.GenerateOutput(
+                project,
+                Path.Combine(outputDirectory, "input.cx"));
+            return File.ReadAllText(Path.Combine(outputDirectory, outputFileName));
+        }
+        finally
+        {
+            if (Directory.Exists(outputDirectory))
+            {
+                Directory.Delete(outputDirectory, recursive: true);
+            }
+        }
     }
 
     private static string GenerateOutput(string source, string outputFileName)

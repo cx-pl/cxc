@@ -97,6 +97,31 @@ public sealed class InterfaceDispatchTests
     }
 
     [Fact]
+    public void MatchesQualifiedNullableGenericReturnTypesInInterfaceImplementations()
+    {
+        var project = CreateProject("""
+            namespace Probe;
+
+            public class Item {}
+            public class Box<T> {}
+            public interface IApi {
+                Box<Item?> Fetch();
+            }
+            public class Api : IApi {
+                public Box<Probe.Item?> Fetch() { return null; }
+            }
+            """);
+
+        new SemanticBinder().Bind(project);
+
+        var api = project.CompilationContexts.Single().DeclarationScope.Declarations
+            .OfType<ClassDeclaration>()
+            .Single(type => type.Name == "Api");
+        var slot = Assert.Single(Assert.Single(api.InterfaceDispatchTables).Slots);
+        Assert.NotNull(slot.ImplementationFunction);
+    }
+
+    [Fact]
     public void EmitsInterfaceReferencesTablesThunksAndCalls()
     {
         var project = CreateProject("""

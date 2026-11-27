@@ -1,5 +1,6 @@
 using CxCompiler.Model.Common;
 using CxCompiler.Model.Expressions;
+using CxCompiler.Model.Errors;
 using CxCompiler.Model.Project;
 using CxCompiler.Model.Types;
 
@@ -63,15 +64,81 @@ public sealed partial class SemanticBinder
     }
 
     /// <summary>
-    /// Resolves declarations, type contracts, and annotations for immutable
-    /// generator input projection, then stops before binding user function bodies.
-    /// The mutated project is a snapshot source and must not be reused for normal
-    /// compilation.
+    /// Resolves declarations, type contracts, annotations, and closed explicit
+    /// generic calls for immutable generator input projection. Functions with
+    /// body-binding errors are skipped here; the final compilation reports those
+    /// errors after generated sources have been added. The project is snapshot
+    /// only and must not be reused for normal compilation.
     /// </summary>
     public void BindForGeneratorSnapshot(CxProject project)
     {
-        try { BindCore(project, declarationsOnly: true); }
+        try
+        {
+            BindCore(project, declarationsOnly: true);
+            BindExplicitGenericCallsForGeneratorSnapshot(project);
+            RegisterClosedGenericMethodFunctionTargets();
+            BindReferencedGenericCallerBodiesForGeneratorSnapshot(project);
+            RegisterClosedGenericMethodFunctionTargets();
+        }
         finally { project.RemoveSyntheticCoreContexts(); }
+    }
+
+    private void BindExplicitGenericCallsForGeneratorSnapshot(CxProject project)
+    {
+        foreach (var context in project.CompilationContexts.Where(context =>
+            !context.IsProjectReference))
+        {
+            foreach (var function in EnumerateFunctions(context.DeclarationScope.Declarations))
+            {
+                if (function.Body is not { Count: > 0 } body ||
+                    !CoroutineSyntaxAnalysis.EnumerateBodyExpressions(body)
+                        .OfType<InvocationExpression>()
+                        .Any(invocation => invocation.ExplicitTypeArguments.Count != 0))
+                {
+                    continue;
+                }
+                try { BindFunction(function, context.Imports); }
+                catch (CompilationErrorException)
+                {
+                    // This snapshot pass only discovers closed requests. The
+                    // regular binding pass remains authoritative for diagnostics.
+                }
+            }
+        }
+    }
+
+    private void BindReferencedGenericCallerBodiesForGeneratorSnapshot(
+        CxProject project)
+    {
+        foreach (var context in project.CompilationContexts.Where(context =>
+            context.IsProjectReference))
+        {
+            foreach (var function in EnumerateFunctions(
+                context.DeclarationScope.Declarations))
+            {
+                if (function.GenericTypeNames.Length == 0 ||
+                    function.Body is not { Count: > 0 } body ||
+                    !project.GenericFunctionInstances.Any(instance =>
+                        ReferenceEquals(instance.Declaration, function) &&
+                        instance.SpecializationName is not null &&
+                        function.GenericTypeNames.All(
+                            instance.GenericTypeArguments.ContainsKey) &&
+                        function.GenericTypeNames.All(name =>
+                            !ContainsOpenTypeParameter(
+                                instance.GenericTypeArguments[name]))) ||
+                    !CoroutineSyntaxAnalysis.EnumerateBodyExpressions(body)
+                        .OfType<InvocationExpression>()
+                        .Any(invocation => invocation.ExplicitTypeArguments.Count != 0))
+                {
+                    continue;
+                }
+                try { BindFunction(function, context.Imports); }
+                catch (CompilationErrorException)
+                {
+                    // The regular compilation remains authoritative for body diagnostics.
+                }
+            }
+        }
     }
 
     private void BindCore(CxProject project, bool declarationsOnly)

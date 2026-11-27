@@ -66,7 +66,10 @@ public sealed class GeneratorCxWorkerIntegrationTests
             {
                 WorkingDirectory = Path.GetDirectoryName(executable)!,
             };
-            var snapshot = new GeneratorInputSnapshot("WorkerTarget", [], [], [], []);
+            var snapshot = new GeneratorInputSnapshot("WorkerTarget", [], [], [], [],
+                [new GeneratorClosedGenericMethodSnapshot("cxnet.System.Net.RestClient.For(!T)",
+                    "For_String", string.Empty, "cxnet", "WorkerTarget", ["System.String"],
+                    new GeneratorLocationSnapshot("src/api.cx", 3, 4, 3, 28))]);
             var requestId = 73UL;
             var requests = new[]
             {

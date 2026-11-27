@@ -1429,6 +1429,12 @@ public sealed class ProjectReferenceTests
             Assert.Contains("#include \"../../math/.obj/math.h\"", appHeader);
             Assert.Contains("target_link_libraries(app PRIVATE math)", cmake);
             Assert.Contains("copy_if_different \"$<TARGET_FILE:math>\"", cmake);
+            Assert.Contains(
+                "get_target_property(_cx_dependency_runtime_files math INTERFACE_CX_RUNTIME_FILES)",
+                cmake);
+            Assert.Contains(
+                "set_property(TARGET app APPEND PROPERTY INTERFACE_CX_RUNTIME_FILES \"$<TARGET_FILE:math>\")",
+                cmake);
             Assert.Contains("math_Math_AddOne", librarySource);
             Assert.DoesNotContain("math_Math_AddOne", appSource.Split("Run", 2)[0]);
             Assert.Contains("option(CX_STATIC_LINK", cmake);
@@ -1436,6 +1442,60 @@ public sealed class ProjectReferenceTests
             Assert.Contains("__cx_module_init_MATH();", appSource);
             Assert.Contains("(struct cx_interface_impl)", appSource);
             Assert.Contains("CX_MATH_DATA_API CX_IMPORT", libraryHeader);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    [Trait("Area", "CrossModule")]
+    public void ProjectReferencePropagatesTransitiveSharedRuntimeFiles()
+    {
+        var root = Path.Combine(Path.GetTempPath(),
+            $"cxc-project-runtime-files-{Guid.NewGuid():N}");
+        var leaf = Path.Combine(root, "leaf");
+        var middle = Path.Combine(root, "middle");
+        var app = Path.Combine(root, "app");
+        Directory.CreateDirectory(leaf);
+        Directory.CreateDirectory(middle);
+        Directory.CreateDirectory(app);
+        try
+        {
+            File.WriteAllText(Path.Combine(leaf, "leaf.cxproj"),
+                "name: leaf\ntype: Library\n");
+            File.WriteAllText(Path.Combine(leaf, "api.cx"), "namespace Leaf; public int GetLeaf() { return 41; }");
+            File.WriteAllText(Path.Combine(middle, "middle.cxproj"), """
+                name: middle
+                type: Library
+                project_references:
+                - ../leaf/leaf.cxproj
+                """);
+            File.WriteAllText(Path.Combine(middle, "api.cx"), "import Leaf; namespace Middle; public int GetMiddle() { return GetLeaf(); }");
+            File.WriteAllText(Path.Combine(app, "app.cxproj"), """
+                name: app
+                type: Executable
+                project_references:
+                - ../middle/middle.cxproj
+                """);
+            File.WriteAllText(Path.Combine(app, "main.cx"), "import Middle; namespace App; public int Run() { return GetMiddle() == 41 ? 0 : 1; }");
+
+            new Compiler().Compile([Path.Combine(app, "app.cxproj")]);
+
+            var middleCmake = File.ReadAllText(
+                Path.Combine(middle, ".obj", "CMakeLists.txt"));
+            var appCmake = File.ReadAllText(
+                Path.Combine(app, ".obj", "CMakeLists.txt"));
+            Assert.Contains(
+                "set_property(TARGET middle APPEND PROPERTY INTERFACE_CX_RUNTIME_FILES \"$<TARGET_FILE:leaf>\")",
+                middleCmake);
+            Assert.Contains(
+                "get_target_property(_cx_dependency_runtime_files middle INTERFACE_CX_RUNTIME_FILES)",
+                appCmake);
+            Assert.Contains(
+                "copy_if_different \"${_cx_dependency_runtime_file}\" \"$<TARGET_FILE_DIR:app>\"",
+                appCmake);
         }
         finally
         {

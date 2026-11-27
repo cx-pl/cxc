@@ -75,7 +75,7 @@ public sealed class GeneratorProtocolTests
         Assert.Throws<InvalidDataException>(() => GeneratorProtocol.Read(badVersion));
 
         var legacyVersion = bytes.ToArray();
-        legacyVersion[4] = 2;
+        legacyVersion[4] = 3;
         using var legacyFrame = new MemoryStream(legacyVersion);
         Assert.Throws<InvalidDataException>(() => GeneratorProtocol.Read(legacyFrame));
     }

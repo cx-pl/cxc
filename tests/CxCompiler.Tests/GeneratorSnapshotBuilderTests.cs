@@ -132,6 +132,66 @@ public sealed class GeneratorSnapshotBuilderTests
     }
 
     [Fact]
+    public void CapturesClosedGenericMethodRequestsWithStableOwnershipAndArguments()
+    {
+        const string source = """
+            namespace Example;
+            public final class Factory {
+                public static T Echo<T>(T value) { return value; }
+            }
+            public final class Caller {
+                public string Run() { return Factory.Echo<string>("ok"); }
+            }
+            """;
+        var project = CxProject.CreateDefaultApplicationProject("SnapshotFixture");
+        project.AddCompilationContext(CompilerTestHelper.Parse(source, "src/generic-call.cx"));
+        new SemanticBinder().Bind(project);
+
+        var snapshot = GeneratorSnapshotBuilder.Create(project, Path.GetFullPath("."));
+
+        var request = Assert.Single(snapshot.ClosedGenericMethodRequests,
+            item => item.DefinitionIdentity.StartsWith(
+                "SnapshotFixture.Example.Factory.Echo(", StringComparison.Ordinal));
+        Assert.Equal("SnapshotFixture", request.DefiningModule);
+        Assert.Equal("SnapshotFixture", request.OwnerModule);
+        Assert.Equal(["System.String"], request.TypeArguments);
+        Assert.Equal("src/generic-call.cx", request.Location.Path);
+        Assert.False(string.IsNullOrWhiteSpace(request.ClosedIdentity));
+    }
+
+    [Fact]
+    public void CapturesClosedGenericTargetsForwardedThroughGenericHelpers()
+    {
+        const string source = """
+            namespace Example;
+            public final class Contract {}
+            public static class GenericTarget {
+                public static int Build<T>(int value) { return value; }
+            }
+            public static class GenericHelper {
+                public static int Forward<T>(int value) {
+                    return GenericTarget.Build<T>(value);
+                }
+            }
+            public static class Caller {
+                public static int Run() { return GenericHelper.Forward<Contract>(1); }
+            }
+            """;
+        var project = CxProject.CreateDefaultApplicationProject("SnapshotFixture");
+        project.AddCompilationContext(CompilerTestHelper.Parse(source, "src/generic-forward.cx"));
+
+        new SemanticBinder().BindForGeneratorSnapshot(project);
+
+        var snapshot = GeneratorSnapshotBuilder.Create(project, Path.GetFullPath("."));
+
+        var forwarded = Assert.Single(snapshot.ClosedGenericMethodRequests,
+            item => item.DefinitionIdentity.StartsWith(
+                "SnapshotFixture.Example.GenericTarget.Build(", StringComparison.Ordinal));
+        Assert.Equal(["SnapshotFixture.Example.Contract"], forwarded.TypeArguments);
+        Assert.Equal("SnapshotFixture", forwarded.OwnerModule);
+    }
+
+    [Fact]
     public void CapturesResolvedAnnotationArgumentsAndDeclarationKinds()
     {
         const string source = """

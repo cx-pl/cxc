@@ -608,7 +608,8 @@ public sealed partial class SemanticBinder
             var callers = _project!.GenericFunctionInstances
                 .Where(instance => instance.SpecializationName is { } specialization &&
                     instance.Declaration is { GenericTypeNames.Length: > 0 } declaration &&
-                    declaration.IsAsync &&
+                    (declaration.IsAsync ||
+                        SemanticBinder.IsGenericClosedMethodForwardReturnBody(declaration)) &&
                     declaration.GenericTypeNames.All(
                         instance.GenericTypeArguments.ContainsKey) &&
                     declaration.GenericTypeNames.All(name =>
@@ -645,7 +646,8 @@ public sealed partial class SemanticBinder
                 {
                     if (invocation.TargetSymbol is not
                         { Declaration: { GenericTypeNames.Length: > 0 } targetDeclaration } openTarget ||
-                        targetDeclaration.ParentClassDeclaration is not null)
+                        targetDeclaration.ParentClassDeclaration is
+                            { GenericTypeNames.Length: > 0 })
                     {
                         continue;
                     }

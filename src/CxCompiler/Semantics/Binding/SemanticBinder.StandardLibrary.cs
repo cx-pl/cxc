@@ -234,6 +234,49 @@ public sealed partial class SemanticBinder
                 public uint Version { extern const get; }
                 public extern string ToString() const;
 
+                public static Uuid Parse(string text) {
+                    if (text == null || text.Length != 36u)
+                        throw new FormatException("The input is not a canonical UUID.");
+
+                    uint a = 0u;
+                    uint b = 0u;
+                    uint c = 0u;
+                    uint d = 0u;
+                    uint digits = 0u;
+                    uint part = 0u;
+                    for (uint index = 0u; index < text.Length; index += 1u) {
+                        char character = text.Item[index];
+                        if (index == 8u || index == 13u || index == 18u || index == 23u) {
+                            if (character != '-')
+                                throw new FormatException("The input is not a canonical UUID.");
+                            continue;
+                        }
+
+                        uint value;
+                        if (character >= '0' && character <= '9')
+                            value = (uint)(character - '0');
+                        else if (character >= 'a' && character <= 'f')
+                            value = (uint)(character - 'a') + 10u;
+                        else if (character >= 'A' && character <= 'F')
+                            value = (uint)(character - 'A') + 10u;
+                        else
+                            throw new FormatException("The input is not a canonical UUID.");
+
+                        part = part * 16u + value;
+                        digits += 1u;
+                        if (digits == 8u) {
+                            if (index < 8u) a = part;
+                            else if (index < 18u) b = part;
+                            else if (index < 28u) c = part;
+                            else d = part;
+                            part = 0u;
+                            digits = 0u;
+                        }
+                    }
+
+                    return new Uuid(a, b, c, d);
+                }
+
                 public constructor(uint a, uint b, uint c, uint d) {
                     _a = a;
                     _b = b;

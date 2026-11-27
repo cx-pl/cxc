@@ -10,6 +10,17 @@ public final class EchoGenerator : ICxGenerator {
             additionalFiles[0u].Content != "UTF-8 payload") {
             throw new System.Exception("The generator worker did not receive its inputs.");
         }
+        var methodRequests = snapshot.ClosedGenericMethodRequests;
+        if (snapshot.ProjectName == "WorkerTarget" &&
+            (methodRequests.Length != 1u ||
+            methodRequests[0u].DefinitionIdentity != "cxnet.System.Net.RestClient.For(!T)" ||
+            methodRequests[0u].ContainingTypeIdentity != "" ||
+            methodRequests[0u].DefiningModule != "cxnet" ||
+            methodRequests[0u].OwnerModule != "WorkerTarget" ||
+            methodRequests[0u].TypeArguments.Length != 1u ||
+            methodRequests[0u].TypeArguments[0u] != "System.String")) {
+            throw new System.Exception("The worker did not receive generic method request metadata.");
+        }
         output.AddSource("WorkerGenerated.g.cx",
             "public final class WorkerGenerated { public static int GetValue() { return 42; } }");
     }

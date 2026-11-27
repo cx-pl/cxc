@@ -109,6 +109,53 @@ public sealed class GeneratorCompilationIntegrationTests
             Assert.Contains("Generated", File.ReadAllText(libraryC));
             Assert.Contains("Generated", File.ReadAllText(applicationC));
             Assert.Contains("ConsumerWitness", File.ReadAllText(consumerOutput));
+            var outputManifest = Path.Combine(libraryDirectory, ".obj", "generators", "manifest.json");
+            Assert.Contains("Generated.g.cx", File.ReadAllText(outputManifest));
+
+            var unownedOutput = Path.Combine(libraryDirectory, ".obj", "generators", "sample",
+                "Unowned.g.cx");
+            File.WriteAllText(unownedOutput, "user-owned fixture file");
+            File.WriteAllText(Path.Combine(libraryDirectory, "GeneratedLibrary.cxproj"), """
+                name: GeneratedLibrary
+                type: Library
+                """);
+            File.WriteAllText(Path.Combine(applicationDirectory, "Program.cx"), """
+                public int Main() { return 0; }
+                """);
+            File.WriteAllText(projectPath, """
+                name: GeneratedApplication
+                type: Executable
+                project_references:
+                - ../library/GeneratedLibrary.cxproj
+                """);
+            var cleanup = new ProcessStartInfo("dotnet")
+            {
+                WorkingDirectory = repositoryRoot,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            cleanup.ArgumentList.Add("exec");
+            cleanup.ArgumentList.Add("--runtimeconfig");
+            cleanup.ArgumentList.Add(Path.Combine(compilerDirectory, "CxCompiler.runtimeconfig.json"));
+            cleanup.ArgumentList.Add("--depsfile");
+            cleanup.ArgumentList.Add(Path.Combine(compilerDirectory, "CxCompiler.deps.json"));
+            cleanup.ArgumentList.Add(compilerAssembly);
+            cleanup.ArgumentList.Add("--emit-only");
+            cleanup.ArgumentList.Add(projectPath);
+            using (var cleanupProcess = Process.Start(cleanup)!)
+            {
+                var cleanupStdoutTask = cleanupProcess.StandardOutput.ReadToEndAsync();
+                var cleanupStderrTask = cleanupProcess.StandardError.ReadToEndAsync();
+                await cleanupProcess.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));
+                var cleanupStdout = await cleanupStdoutTask;
+                var cleanupStderr = await cleanupStderrTask;
+                Assert.True(cleanupProcess.ExitCode == 0,
+                    $"Compiler failed to clean obsolete generated sources. stdout:\n" +
+                    $"{cleanupStdout}\nstderr:\n{cleanupStderr}");
+            }
+            Assert.False(File.Exists(generatedOutput));
+            Assert.True(File.Exists(unownedOutput));
+            Assert.DoesNotContain("Generated.g.cx", File.ReadAllText(outputManifest));
         }
         finally
         {

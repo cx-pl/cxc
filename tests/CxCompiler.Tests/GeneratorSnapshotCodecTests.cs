@@ -27,6 +27,9 @@ public sealed class GeneratorSnapshotCodecTests
                         "EnumValue", false, true, false, [], Location("src/c.cx"), "7")],
                     Location("src/c.cx"))],
             [new GeneratorClosedGenericSnapshot("M.C`1", "M.C<System.Int>", "M", ["System.Int"],
+                Location("src/use.cx"))],
+            [new GeneratorClosedGenericMethodSnapshot("M.Factory.Create(System.String)",
+                "M_Factory_Create_String", "M.Owner<System.Int>", "M", "Consumer", ["System.String"],
                 Location("src/use.cx"))]);
 
         var encoded = GeneratorSnapshotCodec.Encode(snapshot);
@@ -54,6 +57,15 @@ public sealed class GeneratorSnapshotCodecTests
             decoded.ClosedGenericRequests.Single().DefinitionIdentity);
         Assert.Equal(snapshot.ClosedGenericRequests.Single().TypeArguments,
             decoded.ClosedGenericRequests.Single().TypeArguments);
+        var expectedMethodRequest = snapshot.ClosedGenericMethodRequests.Single();
+        var actualMethodRequest = decoded.ClosedGenericMethodRequests.Single();
+        Assert.Equal(expectedMethodRequest.DefinitionIdentity, actualMethodRequest.DefinitionIdentity);
+        Assert.Equal(expectedMethodRequest.ClosedIdentity, actualMethodRequest.ClosedIdentity);
+        Assert.Equal(expectedMethodRequest.ContainingTypeIdentity, actualMethodRequest.ContainingTypeIdentity);
+        Assert.Equal(expectedMethodRequest.DefiningModule, actualMethodRequest.DefiningModule);
+        Assert.Equal(expectedMethodRequest.OwnerModule, actualMethodRequest.OwnerModule);
+        Assert.Equal(expectedMethodRequest.TypeArguments, actualMethodRequest.TypeArguments);
+        Assert.Equal(expectedMethodRequest.Location, actualMethodRequest.Location);
         Assert.Equal(encoded, GeneratorSnapshotCodec.Encode(decoded));
     }
 
@@ -63,7 +75,7 @@ public sealed class GeneratorSnapshotCodecTests
         Assert.Throws<InvalidDataException>(() => GeneratorSnapshotCodec.Decode([1, 0, 0, 0, 0xff]));
         Assert.Throws<EndOfStreamException>(() => GeneratorSnapshotCodec.Decode([0]));
         var validEmpty = GeneratorSnapshotCodec.Encode(new GeneratorInputSnapshot(
-            string.Empty, [], [], [], []));
+            string.Empty, [], [], [], [], []));
         Assert.Throws<InvalidDataException>(() => GeneratorSnapshotCodec.Decode([.. validEmpty, 0]));
         Assert.Throws<InvalidDataException>(() => GeneratorSnapshotCodec.Decode([1, 0, 16, 0]));
     }
